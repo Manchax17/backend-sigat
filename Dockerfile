@@ -9,7 +9,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends libgeos-c1v5 \
 WORKDIR /app
 
 FROM base AS deps
-COPY pyproject.toml README.md ./
+COPY pyproject.toml ./
 COPY src ./src
 RUN pip install --upgrade pip && pip install .
 
@@ -19,7 +19,10 @@ COPY --from=deps /usr/local /usr/local
 COPY alembic.ini ./
 COPY migrations ./migrations
 COPY bd ./bd
+COPY docker/entrypoint.sh /app/docker/entrypoint.sh
+RUN chmod 0755 /app/docker/entrypoint.sh
 USER sigat
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s CMD python -c "import urllib.request,sys; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/salud'); sys.exit(0)"
+ENTRYPOINT ["/app/docker/entrypoint.sh"]
 CMD ["uvicorn", "sigat_api.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]

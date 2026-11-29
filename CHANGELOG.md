@@ -158,3 +158,19 @@ afirmar «el código es un stub», no la regla.
   `tests/modules/sincronizacion/test_reglas.py` (idempotencia, huella inválida, no leída
   frente a cero, corrección sin sobrescribir, error aislado por operación) y en
   `test_huella.py` (vectores compartidos con el móvil).
+
+## Despliegue en Coolify
+
+- **`Dockerfile` corregido**: ya no copia `README.md` (fue eliminado del repo en
+  `b38f3d7`). Sin este fix, cualquier build de `develop` o de una rama posterior
+  fallaba en el primer `COPY`.
+- **`docker/entrypoint.sh`**: ejecuta `alembic upgrade head` solo con
+  `RUN_MIGRATIONS=1`. Por defecto no migra: en Coolify se usa un
+  *pre-deployment command* una vez por release. Es la única variable sin prefijo
+  `SIGAT_`; la lee el entrypoint, no la aplicación.
+- **CI**: nuevo job `docker` que construye la imagen y comprueba que arranca y
+  responde `/api/v1/salud`. El job de Python no detectaba un Dockerfile roto.
+- **`docker-compose.yml`**: la base de desarrollo se publica en
+  `127.0.0.1:5434`, no en todas las interfaces.
+- **`DESPLIEGUE.md`**: runbook de Coolify (variables `SIGAT_*`, migraciones,
+  dominios/TLS, backups, smoke tests y errores típicos).

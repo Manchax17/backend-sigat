@@ -35,6 +35,28 @@ jobs:
       - name: Barrido de secretos
         run: detect-secrets scan --exclude-files '(contracts/openapi\.json|\.env\.example|README\.md)' | python -c "import json,sys; r=json.load(sys.stdin)['results']; sys.exit(1 if r else 0)"
 
+  docker:
+    # El CI de Python no construye la imagen: sin este job, un Dockerfile roto
+    # (por ejemplo un COPY de un archivo eliminado) llega hasta el despliegue.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Construir la imagen de producción
+        run: docker build -t sigat-api:ci .
+      - name: La imagen arranca y responde /api/v1/salud
+        run: |
+          trap 'docker rm -f sigat-api-ci >/dev/null 2>&1 || true' EXIT
+          docker run -d --name sigat-api-ci -p 8000:8000 sigat-api:ci
+          for intento in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/api/v1/salud; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "La API no respondió; logs del contenedor:"
+          docker logs sigat-api-ci
+          exit 1
+
   cambios-bd:
     # Detiene el PR si una migración o un SQL elimina tablas, columnas, relaciones o datos, hasta que
     # el responsable de la BD ponga la etiqueta «bd-destructivo-aprobado». También exige que cada
