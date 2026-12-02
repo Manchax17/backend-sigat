@@ -42,6 +42,12 @@ class Planificacion(Esquema):
     lotes_pendientes: int
     lotes_ejecutados: int
     lotes_no_ejecutados: int
+    plan_documento_clase: str | None = None
+    documento_mime: str | None = None
+    documento_bytes: int | None = None
+    documento_paginas: int | None = None
+    lotes_descripcion: list[str] = Field(default_factory=list, description="Mismo orden que lotes.")
+    plan_motivo_rechazo: str | None = Field(None, description="Solo en planificaciones rechazadas.")
 
 
 class ResultadoLote(Esquema):
@@ -52,7 +58,19 @@ class ResultadoLote(Esquema):
     )
     plal_estado: EstadoPlanLote
     plal_observacion: str | None
-    plal_resuelta_en: datetime | None
+    plal_resuelta_en: datetime | None = Field(
+        None, description="Momento en que el servidor confirmó el resultado."
+    )
+    plal_trabajo_en: datetime | None = Field(
+        None, description="Momento en que se hizo el trabajo (reloj del dispositivo en el sync)."
+    )
+    fuera_de_fecha: bool = Field(
+        False,
+        description=(
+            "El trabajo quedó fuera del rango de fechas de la actividad. Solo se advierte: "
+            "no bloquea el registro ni impide completar la actividad."
+        ),
+    )
     visi_id: UUID | None
     evidencias: int
 

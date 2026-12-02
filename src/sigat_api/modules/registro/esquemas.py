@@ -1,11 +1,12 @@
 """Contrato HTTP del núcleo de registro e historial."""
 
+import json
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Any, Literal, Self
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import AwareDatetime, Field, field_validator, model_validator
 
 from sigat_api.compartido.esquemas import Esquema
 from sigat_api.compartido.tipos import AccionSync, EstadoRevision, EstadoRevisionLectura, Linaje
@@ -34,6 +35,11 @@ class Visita(Esquema):
 
 
 # ------------------------------------------------------------------ lecturas
+class ConteoEspecie(Esquema):
+    espm_id: int = Field(..., gt=0)
+    lect_conteo: int = Field(..., gt=0)
+
+
 class Lectura(Esquema):
     """Versión de ``lectura_trampa`` (por defecto la vigente: v_lectura_vigente)."""
 
@@ -47,6 +53,7 @@ class Lectura(Esquema):
     ubic_id: int | None
     lect_leida: bool
     lect_especimenes: int | None
+    lect_especies: list[ConteoEspecie] = Field(default_factory=list)
     lect_justificacion: str | None
     cond_id: int
     condicion: str
@@ -76,6 +83,11 @@ class Lectura(Esquema):
         description="Derivado en v_lectura_revision: sin_verificar, confirmado, corregido, rechazado, autorreporte.",
     )
     evidencias: int = 0
+
+    @field_validator("lect_especies", mode="before")
+    @classmethod
+    def decodificar_especies(cls, valor: Any) -> Any:
+        return json.loads(valor) if isinstance(valor, str) else valor
 
 
 class VisitaDetalle(Visita):
@@ -107,6 +119,7 @@ class CorreccionLectura(Esquema):
     ``lect_motivo_correccion`` = motivo (BD v9). t_observacion NO cambia."""
 
     lect_especimenes: int = Field(..., ge=0)
+    lect_especies: list[ConteoEspecie] | None = None
     motivo: str = Field(..., min_length=10, max_length=500)
     cond_id: int | None = None
     lect_observaciones: str | None = Field(None, max_length=1000)
@@ -187,7 +200,16 @@ class NuevaAplicacion(Esquema):
     pers_cc_responsable: int | None = None
     apli_responsable_nombre: str | None = Field(None, max_length=150)
     apli_observaciones: str | None = Field(None, max_length=1000)
-    t_observacion: datetime
+    t_observacion: AwareDatetime
+
+    @model_validator(mode="after")
+    def _producto_y_responsable(self) -> Self:
+        """Los mismos CHECK de la BD: producto y responsable presentes."""
+        if self.prof_id is None and not (self.apli_producto_texto or "").strip():
+            raise ValueError("Indique el producto del catálogo o escríbalo.")
+        if self.pers_cc_responsable is None and not (self.apli_responsable_nombre or "").strip():
+            raise ValueError("Indique la cédula o el nombre del responsable de la aplicación.")
+        return self
 
 
 class Cosecha(Esquema):
@@ -218,7 +240,14 @@ class NuevaCosecha(Esquema):
     cose_volumen_uni_id: int
     cose_metodo_registro: str | None = Field(None, max_length=100)
     cose_observaciones: str | None = Field(None, max_length=1000)
-    t_observacion: datetime
+    t_observacion: AwareDatetime
+
+    @model_validator(mode="after")
+    def _real_completa(self) -> Self:
+        """CHECK cosecha_real_completa: fecha y volumen reales van juntos."""
+        if (self.cose_fecha_real is None) != (self.cose_volumen_real is None):
+            raise ValueError("La fecha y el volumen reales se registran juntos.")
+        return self
 
 
 class NuevaVersionAutorreporte(Esquema):

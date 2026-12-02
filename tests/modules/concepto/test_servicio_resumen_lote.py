@@ -90,6 +90,9 @@ class RepoFalsoConcepto:
             return dict(self.datos_resumen)
         return None
 
+    async def serie_especies(self, *args: Any) -> list[Any]:
+        return []
+
     async def serie(
         self, usua_id: int | None, lote_id: int, desde: date | None = None, hasta: date | None = None
     ) -> list[dict[str, Any]]:

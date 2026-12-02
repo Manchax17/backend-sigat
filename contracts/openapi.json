@@ -1221,6 +1221,27 @@
         "title": "ConfirmacionRecuperacion",
         "type": "object"
       },
+      "ConteoEspecie": {
+        "additionalProperties": false,
+        "properties": {
+          "espm_id": {
+            "exclusiveMinimum": 0.0,
+            "title": "Espm Id",
+            "type": "integer"
+          },
+          "lect_conteo": {
+            "exclusiveMinimum": 0.0,
+            "title": "Lect Conteo",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "espm_id",
+          "lect_conteo"
+        ],
+        "title": "ConteoEspecie",
+        "type": "object"
+      },
       "ConteoNoLeidas": {
         "additionalProperties": false,
         "properties": {
@@ -1249,6 +1270,20 @@
               }
             ],
             "title": "Cond Id"
+          },
+          "lect_especies": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ConteoEspecie"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lect Especies"
           },
           "lect_especimenes": {
             "minimum": 0.0,
@@ -3034,6 +3069,13 @@
               }
             ],
             "title": "Lect Coincide Lote"
+          },
+          "lect_especies": {
+            "items": {
+              "$ref": "#/components/schemas/ConteoEspecie"
+            },
+            "title": "Lect Especies",
+            "type": "array"
           },
           "lect_especimenes": {
             "anyOf": [
@@ -5742,6 +5784,39 @@
             "description": "Nombre original del documento adjunto.",
             "title": "Documento"
           },
+          "documento_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Documento Bytes"
+          },
+          "documento_mime": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Documento Mime"
+          },
+          "documento_paginas": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Documento Paginas"
+          },
           "lote_ids": {
             "items": {
               "type": "integer"
@@ -5755,6 +5830,14 @@
               "type": "string"
             },
             "title": "Lotes",
+            "type": "array"
+          },
+          "lotes_descripcion": {
+            "description": "Mismo orden que lotes.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Lotes Descripcion",
             "type": "array"
           },
           "lotes_ejecutados": {
@@ -5777,6 +5860,17 @@
             "format": "date-time",
             "title": "Plan Creada En",
             "type": "string"
+          },
+          "plan_documento_clase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Documento Clase"
           },
           "plan_estado": {
             "$ref": "#/components/schemas/EstadoPlanificacion"
@@ -5838,6 +5932,18 @@
               }
             ],
             "title": "Plan Id Origen"
+          },
+          "plan_motivo_rechazo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Solo en planificaciones rechazadas.",
+            "title": "Plan Motivo Rechazo"
           },
           "plan_observacion_respuesta": {
             "anyOf": [
@@ -5983,6 +6089,39 @@
             "description": "Nombre original del documento adjunto.",
             "title": "Documento"
           },
+          "documento_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Documento Bytes"
+          },
+          "documento_mime": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Documento Mime"
+          },
+          "documento_paginas": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Documento Paginas"
+          },
           "lote_ids": {
             "items": {
               "type": "integer"
@@ -5996,6 +6135,14 @@
               "type": "string"
             },
             "title": "Lotes",
+            "type": "array"
+          },
+          "lotes_descripcion": {
+            "description": "Mismo orden que lotes.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Lotes Descripcion",
             "type": "array"
           },
           "lotes_ejecutados": {
@@ -6018,6 +6165,17 @@
             "format": "date-time",
             "title": "Plan Creada En",
             "type": "string"
+          },
+          "plan_documento_clase": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Documento Clase"
           },
           "plan_estado": {
             "$ref": "#/components/schemas/EstadoPlanificacion"
@@ -6079,6 +6237,18 @@
               }
             ],
             "title": "Plan Id Origen"
+          },
+          "plan_motivo_rechazo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Solo en planificaciones rechazadas.",
+            "title": "Plan Motivo Rechazo"
           },
           "plan_observacion_respuesta": {
             "anyOf": [
@@ -6681,6 +6851,97 @@
         "title": "PuntoMtd",
         "type": "object"
       },
+      "PuntoMtdEspecie": {
+        "additionalProperties": false,
+        "properties": {
+          "contraste": {
+            "$ref": "#/components/schemas/ResultadoContraste"
+          },
+          "dias_exposicion": {
+            "title": "Dias Exposicion",
+            "type": "string"
+          },
+          "escenario": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Escenario"
+          },
+          "especie": {
+            "title": "Especie",
+            "type": "string"
+          },
+          "espm_id": {
+            "title": "Espm Id",
+            "type": "integer"
+          },
+          "moscas": {
+            "title": "Moscas",
+            "type": "integer"
+          },
+          "mtd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mtd"
+          },
+          "peri_fin": {
+            "format": "date",
+            "title": "Peri Fin",
+            "type": "string"
+          },
+          "peri_id": {
+            "title": "Peri Id",
+            "type": "integer"
+          },
+          "peri_inicio": {
+            "format": "date",
+            "title": "Peri Inicio",
+            "type": "string"
+          },
+          "trampas": {
+            "title": "Trampas",
+            "type": "integer"
+          },
+          "umbral": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Umbral"
+          }
+        },
+        "required": [
+          "peri_id",
+          "peri_inicio",
+          "peri_fin",
+          "mtd",
+          "moscas",
+          "trampas",
+          "dias_exposicion",
+          "umbral",
+          "contraste",
+          "escenario",
+          "espm_id",
+          "especie"
+        ],
+        "title": "PuntoMtdEspecie",
+        "type": "object"
+      },
       "Rechazo": {
         "additionalProperties": false,
         "properties": {
@@ -6961,6 +7222,12 @@
             "title": "Evidencias",
             "type": "integer"
           },
+          "fuera_de_fecha": {
+            "default": false,
+            "description": "El trabajo quedó fuera del rango de fechas de la actividad. Solo se advierte: no bloquea el registro ni impide completar la actividad.",
+            "title": "Fuera De Fecha",
+            "type": "boolean"
+          },
           "lote_codigo": {
             "anyOf": [
               {
@@ -7000,6 +7267,7 @@
                 "type": "null"
               }
             ],
+            "description": "Momento en que el servidor confirmó el resultado.",
             "title": "Plal Resuelta En"
           },
           "plal_sync_id": {
@@ -7007,6 +7275,19 @@
             "format": "uuid",
             "title": "Plal Sync Id",
             "type": "string"
+          },
+          "plal_trabajo_en": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Momento en que se hizo el trabajo (reloj del dispositivo en el sync).",
+            "title": "Plal Trabajo En"
           },
           "visi_id": {
             "anyOf": [
@@ -7027,7 +7308,6 @@
           "plal_sync_id",
           "plal_estado",
           "plal_observacion",
-          "plal_resuelta_en",
           "visi_id",
           "evidencias"
         ],
@@ -7306,6 +7586,13 @@
             "description": "Siempre false en el servidor (ADR-15).",
             "title": "Mtd Es Estimacion",
             "type": "boolean"
+          },
+          "mtd_por_especie": {
+            "items": {
+              "$ref": "#/components/schemas/PuntoMtdEspecie"
+            },
+            "title": "Mtd Por Especie",
+            "type": "array"
           },
           "periodo_actual": {
             "anyOf": [
@@ -14358,6 +14645,160 @@
         ]
       }
     },
+    "/api/v1/lotes/{lote_id}/mtd/especies": {
+      "get": {
+        "operationId": "serie_mtd_especies_api_v1_lotes__lote_id__mtd_especies_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "lote_id",
+            "required": true,
+            "schema": {
+              "title": "Lote Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "desde",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Desde"
+            }
+          },
+          {
+            "in": "query",
+            "name": "hasta",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Hasta"
+            }
+          },
+          {
+            "description": "Bearer <token de acceso>",
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Bearer <token de acceso>",
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PuntoMtdEspecie"
+                  },
+                  "title": "Response Serie Mtd Especies Api V1 Lotes  Lote Id  Mtd Especies Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unprocessable Content"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Implemented"
+          }
+        },
+        "summary": "Serie de MTD por especie",
+        "tags": [
+          "Lotes"
+        ]
+      }
+    },
     "/api/v1/lotes/{lote_id}/periodos": {
       "get": {
         "operationId": "periodos_api_v1_lotes__lote_id__periodos_get",
@@ -18238,7 +18679,7 @@
     },
     "/api/v1/sincronizacion/lotes": {
       "post": {
-        "description": "Siempre 200 si el lote se pudo leer: el resultado de CADA operación va en ``resultados``.\n403 solo si el disp_id no es el del token o el dispositivo está dado de baja.",
+        "description": "207 Multi-Status siempre que el lote se pudo leer, se acepten todas, algunas o ninguna de sus\noperaciones: el resultado de CADA una va en ``resultados``. El lote completo se rechaza solo con\n401 (sin sesión), 403 (disp_id distinto al del token o dispositivo dado de baja) o 422 (cuerpo inválido).",
         "operationId": "enviar_lote_api_v1_sincronizacion_lotes_post",
         "parameters": [
           {
@@ -18271,7 +18712,7 @@
           "required": true
         },
         "responses": {
-          "200": {
+          "207": {
             "content": {
               "application/json": {
                 "schema": {
@@ -21075,7 +21516,7 @@
     },
     "/api/v1/yo/inicio": {
       "get": {
-        "description": "Fecha, «datos al» y avisos sin leer.\n\nLos bloques ``tecnico`` / ``productor`` / ``agronomo`` van en ``null`` (nunca valores\ninventados) hasta que sus módulos estén implementados: ver CHANGELOG.md, «Pendientes\ntécnicos».",
+        "description": "Fecha, «datos al» y avisos sin leer, más el bloque del rol del actor.\n\nCada bloque sale de su módulo (planificación, sincronización, concepto, registro);\nnunca se inventan valores: sin datos, los campos van en ``null`` o en 0 según el\nesquema. Ver CHANGELOG.md, «Pendientes técnicos».",
         "operationId": "inicio_api_v1_yo_inicio_get",
         "parameters": [
           {
@@ -21204,11 +21645,15 @@
             }
           },
           {
+            "deprecated": true,
+            "description": "Sin efecto: la bandeja devuelve siempre solo los avisos no leídos.",
             "in": "query",
             "name": "no_leidas",
             "required": false,
             "schema": {
-              "default": false,
+              "default": true,
+              "deprecated": true,
+              "description": "Sin efecto: la bandeja devuelve siempre solo los avisos no leídos.",
               "title": "No Leidas",
               "type": "boolean"
             }
@@ -21310,7 +21755,7 @@
             "description": "Not Implemented"
           }
         },
-        "summary": "Mis avisos (más reciente primero)",
+        "summary": "Mi bandeja: avisos no leídos, más reciente primero",
         "tags": [
           "Mi cuenta"
         ]

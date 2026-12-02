@@ -9,18 +9,24 @@ from sigat_api.compartido.contratos import OperacionCampo, ResultadoAplicacion
 from sigat_api.compartido.errores import (
     Conflicto,
     NoEncontrado,
-    NoImplementado,
     Prohibido,
     ReglaNegocio,
 )
 from sigat_api.compartido.esquemas import Pagina
-from sigat_api.compartido.tipos import Actor, EstadoPlanificacion, RolCodigo
+from sigat_api.compartido.tipos import (
+    AccionSync,
+    Actor,
+    ClasificacionOperacion,
+    EstadoPlanificacion,
+    RolCodigo,
+)
 from sigat_api.modules.planificacion import esquemas as e
 from sigat_api.modules.planificacion.cursor import TAMANO_PAGINA, CursorInvalido, codificar, decodificar
 from sigat_api.modules.planificacion.repositorio import RepositorioPlanificacion
 
 MINIMO_OBSERVACION = 10
 MINIMO_ACTIVIDAD = 3
+MAXIMO_OBSERVACION = 1000  # límite de EntradaResultadoLote.plal_observacion
 
 
 def _actividad(s: e.NuevaPlanificacion) -> str:
@@ -267,11 +273,8 @@ class ServicioPlanificacion:
                     "Describa el motivo por el cual no se ejecutó la actividad en el lote.",
                     codigo="JUSTIFICACION_REQUERIDA",
                 )
-            if s.visi_id is not None:
-                raise ReglaNegocio(
-                    "Una actividad no ejecutada no puede tener visita asociada.",
-                    codigo="VISITA_NO_PERMITIDA",
-                )
+            # La visita también respalda un «no se ejecutó» (p. ej. se fue al lote y no se
+            # pudo entrar): se conserva como evidencia; la justificación sigue obligatoria.
             observacion = obs
         else:
             observacion = (s.plal_observacion or "").strip() or None
@@ -282,8 +285,98 @@ class ServicioPlanificacion:
         return await self.obtener(actor, plan_id)
 
     async def aplicar_resultado_lote(self, actor: Actor, op: OperacionCampo) -> ResultadoAplicacion:
-        """Offline (entidad ``planificacion_lote``; registro_id = plal_sync_id; liga plal_oper_id)."""
-        raise NoImplementado("Resultado de actividad por sincronización")
+        """Offline (entidad ``planificacion_lote``; registro_id = ``plal_sync_id``; liga ``plal_oper_id``).
+
+        No bloquea por fechas: el detalle expone ``fuera_de_fecha`` y solo se advierte. Ante un
+        conflicto entre dispositivos gana lo que ya aceptó el servidor: ``LOTE_YA_RESUELTO``.
+        Un reenvío de la misma operación se informa como repetido sin volver a escribir."""
+        fila = await self._repo.resultado_por_sync_id(op.registro_id)
+        if fila is None:
+            return _rechazo(
+                "Este resultado no corresponde a ningún lote planificado.",
+                "RESULTADO_NO_ENCONTRADO",
+            )
+        plan_id: UUID = fila["plan_id"]
+        lote_id: int = fila["lote_id"]
+        for clave, esperado in (("plan_id", plan_id), ("lote_id", lote_id)):
+            if clave in op.datos and str(op.datos[clave]) != str(esperado):
+                return _rechazo(
+                    "El resultado no corresponde al lote indicado en la operación.",
+                    "SINCRONIZACION_NO_COINCIDE",
+                )
+
+        estado = op.datos.get("plal_estado")
+        if estado not in ("ejecutada", "no_ejecutada"):
+            return _rechazo(
+                "El resultado del lote debe ser «ejecutada» o «no_ejecutada».",
+                "VALOR_NO_VALIDO",
+            )
+        crudo = op.datos.get("plal_observacion")
+        if crudo is not None and not isinstance(crudo, str):
+            return _rechazo("La justificación debe ser texto.", "VALOR_NO_VALIDO")
+        observacion = (crudo or "").strip() or None
+        if observacion is not None and len(observacion) > MAXIMO_OBSERVACION:
+            return _rechazo(
+                f"La justificación no puede superar {MAXIMO_OBSERVACION} caracteres.",
+                "VALOR_NO_VALIDO",
+            )
+        if estado == "no_ejecutada" and observacion is None:
+            return _rechazo(
+                "Describa el motivo por el cual no se ejecutó la actividad en el lote.",
+                "JUSTIFICACION_REQUERIDA",
+            )
+
+        plan = await self._repo.obtener(plan_id)
+        if plan is None or actor.usua_id != plan["usua_id_destinatario"]:
+            return _rechazo(
+                "La planificación no existe o no es visible para usted.",
+                "PLANIFICACION_NO_ENCONTRADA",
+            )
+        if plan["tipo"] != "tecnico":
+            return _rechazo(
+                "Solo las actividades asignadas a un técnico registran resultado por lote.",
+                "SOLO_ACTIVIDAD_TECNICO",
+            )
+        if fila["plal_estado"] != "pendiente":
+            if fila.get("plal_oper_id") == op.oper_id:
+                return ResultadoAplicacion(ClasificacionOperacion.ALTA_NUEVA, codigo="IDEMPOTENTE_REPETIDA")
+            return _rechazo("El lote ya tiene un resultado registrado.", "LOTE_YA_RESUELTO")
+        if plan["plan_estado"] != EstadoPlanificacion.PENDIENTE:
+            return _rechazo(
+                "La actividad ya está completada: sus resultados no se modifican.",
+                "ACTIVIDAD_NO_PENDIENTE",
+            )
+        if op.accion == AccionSync.ANULAR:
+            return _rechazo(
+                "El resultado de un lote no se anula; el técnico registra otro estado en la actividad.",
+                "ACCION_NO_PERMITIDA",
+            )
+
+        try:
+            visi_id = _uuid_opcional(op.datos.get("visi_id"))
+        except ValueError:
+            return _rechazo("La visita indicada no es un identificador válido.", "VALOR_NO_VALIDO")
+        if visi_id is not None and not await self._repo.visita_del_tecnico(visi_id, actor.usua_id):
+            return _rechazo(
+                "La visita que respalda el resultado debe ser del técnico asignado.",
+                "VISITA_NO_PERTENECE",
+            )
+
+        aplicado = await self._repo.registrar_resultado_lote(
+            plan_id,
+            lote_id,
+            estado,
+            observacion,
+            visi_id,
+            oper_id=op.oper_id,
+            trabajo_en=op.t_observacion,  # cuándo se hizo el trabajo (reloj del dispositivo)
+        )
+        if not aplicado:
+            return _rechazo("El lote ya tiene un resultado registrado.", "LOTE_YA_RESUELTO")
+
+        if op.accion == AccionSync.CREAR:
+            return ResultadoAplicacion(ClasificacionOperacion.ALTA_NUEVA)
+        return ResultadoAplicacion(ClasificacionOperacion.CORRECCION)
 
     async def destinatarios(self, actor: Actor, tipo: str) -> list[e.Destinatario]:
         """Usuarios activos del tipo pedido con acceso a algún predio del agrónomo."""
@@ -322,6 +415,27 @@ class ServicioPlanificacion:
     async def contar_en_curso(self, actor: Actor) -> int:
         """Total de planificaciones en estado pendiente creadas por el agronomo"""
         return await self._repo.contar_por_estado(actor.usua_id, "aceptada")
+
+    async def resumen_tecnico(self, actor: Actor, hoy: date, zona: str) -> dict[str, Any]:
+        """Bloque ``tecnico`` de GET /yo/inicio: lotes asignados, visitas pendientes y
+        la próxima actividad (la primera no vencida, en la zona configurada)."""
+        return await self._repo.resumen_tecnico(actor.usua_id, hoy, zona)
+
+    async def planificaciones_por_responder(self, actor: Actor) -> int:
+        """Bloque ``productor`` de GET /yo/inicio: planificaciones aún sin responder."""
+        return await self._repo.contar_por_responder(actor.usua_id)
+
+
+def _rechazo(motivo: str, codigo: str) -> ResultadoAplicacion:
+    """Rechazo de negocio en el circuito offline: no es error técnico, no se reintenta solo."""
+    return ResultadoAplicacion(ClasificacionOperacion.RECHAZADA, motivo=motivo, codigo=codigo)
+
+
+def _uuid_opcional(valor: Any) -> UUID | None:
+    """UUID tomado de ``datos``; vacío o nulo → None. Lanza ``ValueError`` si no es un UUID."""
+    if valor in (None, ""):
+        return None
+    return UUID(str(valor))
 
 
 def _clave_listado(cursor: str | None) -> tuple[datetime, UUID] | None:

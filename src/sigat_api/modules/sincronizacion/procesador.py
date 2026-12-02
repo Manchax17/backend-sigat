@@ -8,7 +8,6 @@ Tarea ``reprocesar_periodo`` {peri_id, motivo, oper_id}:
 Debe ser idempotente: ejecutar dos veces la misma tarea no crea versiones duplicadas.
 """
 
-from sigat_api.compartido.errores import NoImplementado
 from sigat_api.modules.sincronizacion.puertos import PuertoConcepto, PuertoRecalculo
 
 
@@ -18,4 +17,6 @@ class ProcesadorReproceso:
         self._concepto = concepto
 
     async def ejecutar(self, peri_id: int, motivo: str, oper_id: int | None) -> None:
-        raise NoImplementado("Reproceso del periodo")
+        indi_id = await self._recalculo.recalcular_periodo(peri_id, motivo)
+        if indi_id is not None:
+            await self._concepto.reemitir(peri_id, indi_id, motivo)

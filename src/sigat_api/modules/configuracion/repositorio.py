@@ -1270,3 +1270,10 @@ RETURNING ubic_id
         """
         resultado = await self._con.scalar(text(sql), {"u": usua_id})
         return int(resultado or 0)
+
+    async def contar_lotes_visibles(self, usua_id: int) -> int:
+        """Bloque ``productor`` de GET /yo/inicio: total de lotes que el usuario puede ver."""
+        resultado = await self._con.scalar(
+            text("SELECT count(*)::int FROM sigat.fn_lotes_visibles(:u)"), {"u": usua_id}
+        )
+        return int(resultado or 0)

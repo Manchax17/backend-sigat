@@ -7,13 +7,23 @@ from uuid import UUID
 
 import pytest
 
+from sigat_api.compartido.contratos import OperacionCampo, ResultadoAplicacion
 from sigat_api.compartido.errores import (
     Conflicto,
     NoEncontrado,
     Prohibido,
     ReglaNegocio,
 )
-from sigat_api.compartido.tipos import Actor, Cliente, EstadoPlanificacion, RolCodigo
+from sigat_api.compartido.tipos import (
+    AccionSync,
+    Actor,
+    ClasificacionOperacion,
+    Cliente,
+    EntidadSync,
+    EstadoPlanificacion,
+    Linaje,
+    RolCodigo,
+)
 from sigat_api.modules.planificacion import esquemas as e
 from sigat_api.modules.planificacion.cursor import TAMANO_PAGINA, CursorInvalido, codificar, decodificar
 from sigat_api.modules.planificacion.servicio import ServicioPlanificacion
@@ -65,6 +75,8 @@ RESULTADO = {
     "plal_estado": "pendiente",
     "plal_observacion": None,
     "plal_resuelta_en": None,
+    "plal_trabajo_en": None,
+    "fuera_de_fecha": False,
     "visi_id": None,
     "evidencias": 0,
 }
@@ -111,6 +123,8 @@ class RepoFalso:
         self.llamadas_actividades: list[tuple[Any, ...]] = []
         self.respondidas: list[tuple[UUID, str, str | None]] = []
         self.resultados_registrados: list[tuple[Any, ...]] = []
+        self.oper_ids: dict[int, int | None] = {}  # lote_id -> operacion_sync vinculada
+        self.visitas: dict[UUID, int] = {}  # visi_id -> usua_id dueño de la visita
 
     async def listar(
         self, usua_id: int, bandeja: str, estado: str | None, despues_de: Any, limite: int
@@ -143,6 +157,7 @@ class RepoFalso:
         observacion: str | None,
         visi_id: UUID | None,
         oper_id: int | None,
+        trabajo_en: datetime | None = None,
     ) -> bool:
         lista = self.resultados.setdefault(plan_id, [deepcopy(RESULTADO)])
         res = next((r for r in lista if r["lote_id"] == lote_id), None)
@@ -151,13 +166,31 @@ class RepoFalso:
         res["plal_estado"] = estado
         res["plal_observacion"] = observacion
         res["visi_id"] = visi_id
+        self.oper_ids[lote_id] = oper_id
+        res["plal_trabajo_en"] = trabajo_en or datetime.now(UTC)
         res["plal_resuelta_en"] = datetime.now(UTC)
+        res["fuera_de_fecha"] = False
         self.resultados_registrados.append((plan_id, lote_id, estado, observacion, visi_id))
-        if all(r["plal_estado"] != "pendiente" for r in lista):
-            if plan_id in self.filas:
-                self.filas[plan_id]["plan_estado"] = "completada"
-            return True
-        return False
+        if all(r["plal_estado"] != "pendiente" for r in lista) and plan_id in self.filas:
+            self.filas[plan_id]["plan_estado"] = "completada"
+        return True
+
+    async def resultado_por_sync_id(self, sync_id: UUID) -> dict[str, Any] | None:
+        for plan_id, lista in self.resultados.items():
+            for res in lista:
+                if res["plal_sync_id"] == sync_id:
+                    return {
+                        "plan_id": plan_id,
+                        "lote_id": res["lote_id"],
+                        "plal_estado": res["plal_estado"],
+                        "plal_observacion": res["plal_observacion"],
+                        "visi_id": res["visi_id"],
+                        "plal_oper_id": self.oper_ids.get(res["lote_id"]),
+                    }
+        return None
+
+    async def visita_del_tecnico(self, visi_id: UUID, usua_id: int) -> bool:
+        return self.visitas.get(visi_id) == usua_id
 
     async def actividades_tecnico(
         self,
@@ -700,7 +733,7 @@ def repo_actividad_tecnico() -> RepoFalso:
     }
     repo.resultados[PLAN] = [
         deepcopy(RESULTADO),
-        {**deepcopy(RESULTADO), "lote_id": 2, "lote_codigo": "L02"},
+        {**deepcopy(RESULTADO), "lote_id": 2, "lote_codigo": "L02", "plal_sync_id": SYNC_L2},
     ]
     return repo
 
@@ -731,21 +764,26 @@ async def test_resultado_lote_no_ejecutada_sin_justificacion_da_422() -> None:
 
 
 @pytest.mark.regla
-async def test_resultado_lote_no_ejecutada_con_visita_da_422() -> None:
+async def test_resultado_lote_no_ejecutada_con_visita_se_permite() -> None:
+    """La visita también respalda un «no se ejecutó» (decisión S4): no se bloquea."""
     repo = repo_actividad_tecnico()
-    with pytest.raises(ReglaNegocio) as error:
-        await servicio(repo).registrar_resultado_lote(
-            TECNICO,
-            PLAN,
-            1,
-            e.EntradaResultadoLote(
-                plal_estado="no_ejecutada",
-                plal_observacion="Lluvia",
-                visi_id=UUID("00000000-0000-0000-0000-0000000000c1"),
-            ),
-        )
+    visita = UUID("00000000-0000-0000-0000-0000000000c1")
+    repo.visitas[visita] = TECNICO.usua_id
 
-    assert error.value.codigo == "VISITA_NO_PERMITIDA"
+    detalle = await servicio(repo).registrar_resultado_lote(
+        TECNICO,
+        PLAN,
+        1,
+        e.EntradaResultadoLote(
+            plal_estado="no_ejecutada",
+            plal_observacion="Lluvia",
+            visi_id=visita,
+        ),
+    )
+
+    res1 = next(r for r in detalle.resultados_lote if r.lote_id == 1)
+    assert res1.plal_estado == "no_ejecutada"
+    assert res1.visi_id == visita
 
 
 @pytest.mark.regla
@@ -824,6 +862,188 @@ async def test_ultimo_lote_resuelto_completa_la_actividad() -> None:
     assert repo.filas[PLAN]["plan_estado"] == "completada"
 
 
+# ------------------------------------------------------------------ resultado offline (sync)
+SYNC_L1 = UUID("00000000-0000-0000-0000-0000000000b1")  # plal_sync_id del lote 1
+SYNC_L2 = UUID("00000000-0000-0000-0000-0000000000b2")  # plal_sync_id del lote 2
+
+
+def _operacion(
+    datos: dict[str, Any],
+    *,
+    accion: AccionSync = AccionSync.CREAR,
+    registro_id: UUID = SYNC_L1,
+    oper_id: int = 77,
+    t_observacion: datetime | None = None,
+) -> OperacionCampo:
+    """Operación como la entrega Sincronización: registro_id = plal_sync_id del lote."""
+    return OperacionCampo(
+        oper_id=oper_id,
+        cliente_id=UUID("00000000-0000-0000-0000-0000000000e1"),
+        disp_id=UUID("00000000-0000-0000-0000-0000000000d1"),
+        entidad=EntidadSync.PLANIFICACION_LOTE,
+        accion=accion,
+        registro_id=registro_id,
+        version=1,
+        linaje=Linaje.INSPECCION_OFICIAL,
+        t_observacion=t_observacion or datetime(2026, 11, 22, 9, 30, tzinfo=UTC),
+        t_captura=datetime(2026, 11, 22, 10, 0, tzinfo=UTC),
+        deriva_reloj_seg=None,
+        datos=datos,
+    )
+
+
+@pytest.mark.regla
+async def test_aplicar_resultado_lote_offline_ejecutada() -> None:
+    """Alta nueva: guarda el resultado, liga la operación y usa el reloj del dispositivo."""
+    repo = repo_actividad_tecnico()
+    op = _operacion({"plal_estado": "ejecutada"})
+
+    res = await servicio(repo).aplicar_resultado_lote(TECNICO, op)
+
+    assert res == ResultadoAplicacion(ClasificacionOperacion.ALTA_NUEVA)
+    res1 = repo.resultados[PLAN][0]
+    assert res1["plal_estado"] == "ejecutada"
+    assert res1["plal_trabajo_en"] == op.t_observacion
+    assert repo.oper_ids[1] == op.oper_id
+
+
+@pytest.mark.regla
+async def test_aplicar_resultado_lote_offline_no_ejecutada_con_visita() -> None:
+    """La visita también respalda un «no se ejecutó» si es del técnico asignado."""
+    repo = repo_actividad_tecnico()
+    visita = UUID("00000000-0000-0000-0000-0000000000c1")
+    repo.visitas[visita] = TECNICO.usua_id
+    op = _operacion(
+        {"plal_estado": "no_ejecutada", "plal_observacion": "Predio inundado", "visi_id": str(visita)}
+    )
+
+    res = await servicio(repo).aplicar_resultado_lote(TECNICO, op)
+
+    assert res.clasificacion == ClasificacionOperacion.ALTA_NUEVA
+    res1 = repo.resultados[PLAN][0]
+    assert res1["plal_estado"] == "no_ejecutada"
+    assert res1["plal_observacion"] == "Predio inundado"
+    assert res1["visi_id"] == visita
+
+
+@pytest.mark.regla
+async def test_aplicar_resultado_lote_offline_sin_justificacion_se_rechaza() -> None:
+    repo = repo_actividad_tecnico()
+
+    res = await servicio(repo).aplicar_resultado_lote(
+        TECNICO, _operacion({"plal_estado": "no_ejecutada", "plal_observacion": "   "})
+    )
+
+    assert res.clasificacion == ClasificacionOperacion.RECHAZADA
+    assert res.codigo == "JUSTIFICACION_REQUERIDA"
+    assert repo.resultados[PLAN][0]["plal_estado"] == "pendiente"
+
+
+@pytest.mark.regla
+async def test_aplicar_resultado_lote_offline_conflicto_entre_dispositivos() -> None:
+    """Gana lo que ya aceptó el servidor: el segundo dispositivo recibe LOTE_YA_RESUELTO."""
+    repo = repo_actividad_tecnico()
+    repo.resultados[PLAN][0]["plal_estado"] = "ejecutada"
+
+    res = await servicio(repo).aplicar_resultado_lote(
+        TECNICO,
+        _operacion({"plal_estado": "no_ejecutada", "plal_observacion": "Otro dispositivo no llegó"}),
+    )
+
+    assert res.clasificacion == ClasificacionOperacion.RECHAZADA
+    assert res.codigo == "LOTE_YA_RESUELTO"
+    assert repo.resultados_registrados == []
+
+
+@pytest.mark.regla
+async def test_aplicar_resultado_lote_offline_sync_desconocido_se_rechaza() -> None:
+    repo = repo_actividad_tecnico()
+
+    res = await servicio(repo).aplicar_resultado_lote(
+        TECNICO,
+        _operacion({"plal_estado": "ejecutada"}, registro_id=UUID("00000000-0000-0000-0000-0000000000ff")),
+    )
+
+    assert res.codigo == "RESULTADO_NO_ENCONTRADO"
+
+
+@pytest.mark.regla
+async def test_aplicar_resultado_lote_offline_payload_incoherente_se_rechaza() -> None:
+    repo = repo_actividad_tecnico()
+
+    res = await servicio(repo).aplicar_resultado_lote(
+        TECNICO,
+        _operacion({"plal_estado": "ejecutada", "plan_id": str(UUID(int=999)), "lote_id": 2}),
+    )
+
+    assert res.codigo == "SINCRONIZACION_NO_COINCIDE"
+    assert repo.resultados_registrados == []
+
+
+@pytest.mark.regla
+async def test_aplicar_resultado_lote_offline_otro_tecnico_se_rechaza() -> None:
+    repo = repo_actividad_tecnico()
+    otro = Actor(usua_id=9, rol=RolCodigo.TECNICO, disp_id=None, cliente=Cliente.MOVIL)
+
+    res = await servicio(repo).aplicar_resultado_lote(otro, _operacion({"plal_estado": "ejecutada"}))
+
+    assert res.codigo == "PLANIFICACION_NO_ENCONTRADA"
+
+
+@pytest.mark.regla
+async def test_aplicar_resultado_lote_offline_visita_de_otro_se_rechaza() -> None:
+    repo = repo_actividad_tecnico()
+    visita_ajena = UUID("00000000-0000-0000-0000-0000000000c2")
+    repo.visitas[visita_ajena] = 99
+
+    res = await servicio(repo).aplicar_resultado_lote(
+        TECNICO, _operacion({"plal_estado": "ejecutada", "visi_id": str(visita_ajena)})
+    )
+
+    assert res.codigo == "VISITA_NO_PERTENECE"
+
+
+@pytest.mark.regla
+async def test_aplicar_resultado_lote_offline_actividad_completada_se_rechaza() -> None:
+    repo = repo_actividad_tecnico()
+    repo.filas[PLAN]["plan_estado"] = "completada"
+
+    res = await servicio(repo).aplicar_resultado_lote(TECNICO, _operacion({"plal_estado": "ejecutada"}))
+
+    assert res.codigo == "ACTIVIDAD_NO_PENDIENTE"
+
+
+@pytest.mark.regla
+async def test_aplicar_resultado_lote_offline_acciones() -> None:
+    """Un resultado pendiente admite corrección; anularlo no tiene sentido en este dominio."""
+    repo = repo_actividad_tecnico()
+    res_correccion = await servicio(repo).aplicar_resultado_lote(
+        TECNICO, _operacion({"plal_estado": "ejecutada"}, accion=AccionSync.CORREGIR)
+    )
+    assert res_correccion.clasificacion == ClasificacionOperacion.CORRECCION
+
+    repo_anulable = repo_actividad_tecnico()
+    res_anular = await servicio(repo_anulable).aplicar_resultado_lote(
+        TECNICO, _operacion({"plal_estado": "ejecutada"}, accion=AccionSync.ANULAR)
+    )
+    assert res_anular.codigo == "ACCION_NO_PERMITIDA"
+    assert repo_anulable.resultados_registrados == []
+
+
+@pytest.mark.regla
+async def test_resultado_lote_expone_fuera_de_fecha() -> None:
+    """Aviso, no bloqueo: el detalle informa que el trabajo salió del rango de la actividad."""
+    repo = repo_actividad_tecnico()
+    repo.resultados[PLAN][0]["fuera_de_fecha"] = True
+    repo.resultados[PLAN][0]["plal_trabajo_en"] = datetime(2026, 12, 5, 8, 0, tzinfo=UTC)
+
+    detalle = await servicio(repo).obtener(TECNICO, PLAN)
+
+    res1 = next(r for r in detalle.resultados_lote if r.lote_id == 1)
+    assert res1.fuera_de_fecha is True
+    assert res1.plal_trabajo_en == datetime(2026, 12, 5, 8, 0, tzinfo=UTC)
+
+
 # ------------------------------------------------------------------ informe de actividades técnico
 @pytest.mark.regla
 async def test_actividades_tecnico_devuelve_pagina() -> None:
@@ -850,3 +1070,16 @@ async def test_actividades_tecnico_cursor_invalido_da_400() -> None:
     repo = RepoFalso()
     with pytest.raises(CursorInvalido):
         await servicio(repo).actividades_tecnico(AGRONOMO, None, None, "invalido!!")
+
+
+@pytest.mark.regla
+async def test_aplicar_resultado_lote_offline_reenvio_misma_operacion_es_idempotente() -> None:
+    repo = repo_actividad_tecnico()
+    operacion = _operacion({"plal_estado": "ejecutada"}, oper_id=501)
+    await servicio(repo).aplicar_resultado_lote(TECNICO, operacion)
+
+    repetido = await servicio(repo).aplicar_resultado_lote(TECNICO, operacion)
+
+    assert repetido.clasificacion == ClasificacionOperacion.ALTA_NUEVA
+    assert repetido.codigo == "IDEMPOTENTE_REPETIDA"
+    assert len(repo.resultados_registrados) == 1

@@ -34,6 +34,11 @@ class PuntoMtd(Esquema):
     escenario: str | None
 
 
+class PuntoMtdEspecie(PuntoMtd):
+    espm_id: int
+    especie: str
+
+
 class VersionMtd(Esquema):
     """Historia de recálculos de un periodo: 'MTD 2,1 %, recalculado el día 24 a 1,4 %' (§4.4)."""
 
@@ -113,6 +118,7 @@ class ResumenLote(Esquema):
     hallazgos: int
     revision_pendiente: str | None
     serie: list[PuntoMtd]
+    mtd_por_especie: list[PuntoMtdEspecie] = Field(default_factory=list)
 
 
 class LoteCultivo(Esquema):

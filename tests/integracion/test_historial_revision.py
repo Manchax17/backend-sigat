@@ -159,6 +159,171 @@ VALUES ('00000000-0000-0000-0000-00000000a002', 11, 1, 'autorreporte', 2, '00000
 """
 
 
+def test_correccion_web_guarda_especies(h: SimpleNamespace, bd: str) -> None:
+    from sigat_api.api.fabricas import servicio_registro
+
+    async def comprobar() -> None:
+        motor = create_async_engine(h.url(bd))
+        try:
+            async with motor.connect() as con, con.begin() as transaccion:
+                actor = Actor(
+                    usua_id=4,
+                    rol=RolCodigo.AGRONOMO_SUPERVISOR,
+                    disp_id=UUID("00000000-0000-0000-0000-0000000000d1"),
+                    cliente=Cliente.WEB,
+                )
+                await _fijar_usuario(con, actor)
+                await con.execute(
+                    text("""
+INSERT INTO sigat.programa_inspeccion (prog_id, pred_id, prog_version, prog_vigente_desde,
+    prog_periodo_lectura_dias, prog_distancia_min_trampas_m)
+VALUES (999, 1, 1, '2026-01-01', 7, 50)
+""")
+                )
+                await con.execute(
+                    text("""
+INSERT INTO sigat.periodo_trampeo (peri_id, lote_id, vigi_id, prog_id, peri_inicio, peri_fin)
+VALUES (999, 11, 1, 999, '2026-03-08', '2026-03-14')
+""")
+                )
+                especie = await con.scalar(
+                    text("SELECT espm_id FROM sigat.especie_mosca WHERE espm_codigo = 1")
+                )
+                resultado = await servicio_registro(con).corregir_lectura(
+                    actor,
+                    UUID("00000000-0000-0000-0000-00000000c001"),
+                    e.CorreccionLectura(
+                        lect_especimenes=0,
+                        motivo="Corrección de identificación",
+                        lect_especies=[e.ConteoEspecie(espm_id=especie, lect_conteo=3)],
+                    ),
+                )
+                assert resultado.lect_version == 3
+                assert resultado.lect_especimenes == 3
+                assert [(d.espm_id, d.lect_conteo) for d in resultado.lect_especies] == [(especie, 3)]
+                assert (
+                    await con.scalar(
+                        text("SELECT lect_conteo FROM sigat.lectura_trampa_especie WHERE lect_id = :id"),
+                        {"id": resultado.lect_id},
+                    )
+                    == 3
+                )
+                assert (
+                    await con.scalar(
+                        text(
+                            "SELECT indi_moscas FROM sigat.v_mtd_vigente WHERE peri_id = 999 AND espm_id IS NULL"
+                        )
+                    )
+                    == 3
+                )
+                assert (
+                    await con.scalar(
+                        text("SELECT conc_resultado FROM sigat.v_concepto_vigente WHERE peri_id = 999")
+                    )
+                    == "no_emitido"
+                )
+                await transaccion.rollback()
+        finally:
+            await motor.dispose()
+
+    asyncio.run(comprobar())
+
+
+def test_motor_mtd_usa_lectura_historica(h: SimpleNamespace, bd: str) -> None:
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from sigat_api.modules.registro.mtd import MotorMtd
+
+    async def comprobar() -> None:
+        motor = create_async_engine(h.url(bd))
+        try:
+            async with motor.connect() as con, con.begin() as transaccion:
+                await con.execute(
+                    text("""
+INSERT INTO sigat.programa_inspeccion (prog_id, pred_id, prog_version, prog_vigente_desde,
+    prog_periodo_lectura_dias, prog_distancia_min_trampas_m)
+VALUES (999, 1, 1, '2026-01-01', 7, 50)
+""")
+                )
+                await con.execute(
+                    text("""
+INSERT INTO sigat.periodo_trampeo (peri_id, lote_id, vigi_id, prog_id, peri_inicio, peri_fin)
+VALUES (999, 11, 1, 999, '2026-03-08', '2026-03-14')
+""")
+                )
+                await con.execute(
+                    text(
+                        "INSERT INTO sigat.periodo_mtd_estado (peri_id, peri_disponible) VALUES (999, false)"
+                    )
+                )
+                calculador = MotorMtd(con)
+                indice = await calculador.recalcular_periodo(999, "Prueba")
+                assert indice is not None
+                fila = (
+                    await con.execute(
+                        text("SELECT indi_moscas, indi_trampas FROM sigat.indice_mtd WHERE indi_id = :id"),
+                        {"id": indice},
+                    )
+                ).one()
+                assert tuple(fila) == (4, 1)
+                assert (
+                    await con.scalar(
+                        text(
+                            "SELECT count(*) FROM sigat.v_mtd_vigente WHERE peri_id = 999 AND espm_id IS NULL"
+                        )
+                    )
+                    == 1
+                )
+                assert await calculador.recalcular_periodo(999, "Repetición") == indice
+                await con.execute(
+                    text("""
+INSERT INTO sigat.especie_mosca (espm_id, espm_descripcion, espm_tipo)
+VALUES (999, 'Especie de prueba', 'especie')
+""")
+                )
+                await con.execute(
+                    text("""
+INSERT INTO sigat.lectura_trampa_especie (lect_id, lect_espm_id, lect_conteo)
+SELECT lect_id, espm_id, conteo FROM sigat.lectura_trampa
+CROSS JOIN (SELECT espm_id, 2 AS conteo FROM sigat.especie_mosca WHERE espm_codigo = 1
+            UNION ALL SELECT 999, 2) especies
+WHERE lect_registro_id = '00000000-0000-0000-0000-00000000c001' AND lect_version = 2
+""")
+                )
+                nuevo = await calculador.recalcular_periodo(999, "Desglose de prueba")
+                assert nuevo is not None
+                assert nuevo != indice
+                resultado = (
+                    await con.execute(
+                        text("""
+SELECT espm_id, indi_moscas FROM sigat.v_mtd_vigente WHERE peri_id = 999
+""")
+                    )
+                ).all()
+                assert dict(resultado) == {None: 2, 1: 2, 999: 2}
+                assert (
+                    await con.scalar(
+                        text("SELECT count(*) FROM sigat.v_mtd_serie_lote_especie WHERE peri_id = 999")
+                    )
+                    == 2
+                )
+                assert (
+                    await con.scalar(
+                        text(
+                            "SELECT sum(lect_conteo) FROM sigat.v_desglose_lectura_especie "
+                            "WHERE lect_id IN (SELECT lect_id FROM sigat.v_lectura_vigente WHERE tram_id = 1)"
+                        )
+                    )
+                    == 4
+                )
+                await transaccion.rollback()
+        finally:
+            await motor.dispose()
+
+    asyncio.run(comprobar())
+
+
 def _dsn(h: SimpleNamespace, nombre: str) -> str:
     return str(h.url(nombre)).replace("postgresql+asyncpg://", "postgresql://", 1)
 

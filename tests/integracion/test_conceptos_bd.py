@@ -31,6 +31,7 @@ from sigat_api.compartido.errores import NoEncontrado
 from sigat_api.compartido.tipos import Actor, Cliente, ResultadoConcepto, ResultadoContraste, RolCodigo
 from sigat_api.modules.concepto.repositorio import RepositorioConcepto
 from sigat_api.modules.concepto.servicio import SIN_CONCEPTO, ServicioConcepto
+from sigat_api.modules.registro.mtd import MotorMtd
 
 pytestmark = pytest.mark.integracion
 
@@ -118,6 +119,32 @@ SELECT '00000000-0000-0000-0000-00000000a002', 11, 1, 'autorreporte', 2, '000000
 
 def _dsn(h: SimpleNamespace, nombre: str) -> str:
     return str(h.url(nombre)).replace("postgresql+asyncpg://", "postgresql://", 1)
+
+
+def test_motor_sin_lecturas_no_emite_indice(h: SimpleNamespace, bd: str) -> None:
+    async def comprobar() -> None:
+        motor = create_async_engine(h.url(bd))
+        try:
+            async with motor.connect() as con, con.begin() as transaccion:
+                assert await MotorMtd(con).recalcular_periodo(2, "Prueba sin lecturas") is None
+                assert (
+                    await con.scalar(text("SELECT count(*) FROM sigat.v_mtd_vigente WHERE peri_id = 2")) == 0
+                )
+                assert (
+                    await con.scalar(text("SELECT count(*) FROM sigat.v_concepto_vigente WHERE peri_id = 2"))
+                    == 0
+                )
+                assert await con.scalar(text("SELECT count(*) FROM sigat.indice_mtd WHERE peri_id = 2")) == 1
+                await con.execute(text("SELECT set_config('sigat.usuario_actual', '4', true)"))
+                resumen = await ServicioConcepto(RepositorioConcepto(con)).resumen_lote(AGRONOMO, 11)
+                assert resumen.mtd is None
+                assert resumen.concepto is None
+                assert resumen.mtd_por_especie == []
+                await transaccion.rollback()
+        finally:
+            await motor.dispose()
+
+    asyncio.run(comprobar())
 
 
 def _cargar(h: SimpleNamespace, nombre: str) -> None:

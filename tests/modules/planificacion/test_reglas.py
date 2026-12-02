@@ -169,6 +169,7 @@ class _RepoLotes:
         self.estados_lotes = estados_lotes or {1: "pendiente", 2: "pendiente"}
         self.observaciones: dict[int, str | None] = {}
         self.visitas: dict[int, UUID | None] = {}
+        self.trabajo_en: dict[int, datetime | None] = {}
 
     async def obtener(self, plan_id: UUID) -> dict[str, Any] | None:
         return {
@@ -224,16 +225,17 @@ class _RepoLotes:
         observacion: str | None,
         visi_id: UUID | None,
         oper_id: int | None,
+        trabajo_en: datetime | None = None,
     ) -> bool:
         if self.estados_lotes.get(lote_id) != "pendiente":
             return False
         self.estados_lotes[lote_id] = estado
         self.observaciones[lote_id] = observacion
         self.visitas[lote_id] = visi_id
+        self.trabajo_en[lote_id] = trabajo_en
         if all(v != "pendiente" for v in self.estados_lotes.values()):
             self.estado_plan = "completada"
-            return True
-        return False
+        return True
 
 
 @pytest.mark.regla
@@ -306,18 +308,21 @@ async def test_planificacion_06() -> None:
         )
     assert err_just.value.codigo == "JUSTIFICACION_REQUERIDA"
 
-    with pytest.raises(ReglaNegocio) as err_vis:
-        await svc.registrar_resultado_lote(
-            tecnico,
-            plan_id,
-            1,
-            e.EntradaResultadoLote(
-                plal_estado="no_ejecutada",
-                plal_observacion="Lluvia intensa",
-                visi_id=UUID(int=99),
-            ),
-        )
-    assert err_vis.value.codigo == "VISITA_NO_PERMITIDA"
+    # La visita también respalda un «no se ejecutó» (decisión S4): se admite.
+    repo_visita = _RepoLotes()
+    svc_con_visita = ServicioPlanificacion(repo_visita)  # type: ignore[arg-type]
+    await svc_con_visita.registrar_resultado_lote(
+        tecnico,
+        plan_id,
+        1,
+        e.EntradaResultadoLote(
+            plal_estado="no_ejecutada",
+            plal_observacion="Lluvia intensa",
+            visi_id=UUID(int=99),
+        ),
+    )
+    assert repo_visita.visitas[1] == UUID(int=99)
+    assert repo_visita.estados_lotes[1] == "no_ejecutada"
 
     svc_resuelto = ServicioPlanificacion(_RepoLotes(estados_lotes={1: "ejecutada", 2: "pendiente"}))  # type: ignore[arg-type]
     with pytest.raises(Conflicto) as err_repetido:

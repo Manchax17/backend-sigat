@@ -19,4 +19,10 @@
 \ir 16_regla_cosecha_abierta.sql
 \ir 06_validacion.sql
 \ir 17_vistas_informe_local.sql
+\ir 18_sprint4_especie_planificacion.sql
+\ir 19_sprint4_lectura_especie.sql
+\ir 20_estado_mtd.sql
+\ir 21_vistas_especies.sql
+\ir 22_vista_notificacion_app.sql
+\ir 23_ampliacion_v_planificacion.sql
 \echo 'SIGAT v9 instalado (sin cuentas de usuario: cree el primer administrador con el backend).'

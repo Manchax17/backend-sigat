@@ -152,3 +152,25 @@ SELECT o.oper_id,
             datos["datos"] = {k: v for k, v in (datos.get("datos") or {}).items() if not k.startswith("_")}
             resultado.append(datos)
         return resultado
+
+    async def resumen_sincronizacion(self, usua_id: int) -> dict[str, Any]:
+        """Bloque de sincronización de GET /yo/inicio: última recepción confirmada del
+        usuario y cuántas de sus operaciones quedaron en ``revisar`` (esperan decisión)."""
+        fila = (
+            (
+                await self._con.execute(
+                    text(
+                        """
+SELECT max(o.oper_t_recepcion) AS ultima_sincronizacion,
+       count(*) FILTER (WHERE o.oper_clasificacion = 'revisar')::int AS operaciones_por_decidir
+  FROM sigat.operacion_sync o
+ WHERE o.usua_id = :u
+"""
+                    ),
+                    {"u": usua_id},
+                )
+            )
+            .mappings()
+            .first()
+        )
+        return dict(fila) if fila is not None else {}

@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from sigat_api.compartido.contratos import OperacionCampo, PertenenciaTrampa
-from sigat_api.compartido.errores import Conflicto, NoImplementado
+from sigat_api.compartido.errores import Conflicto
 from sigat_api.compartido.tipos import (
     AccionSync,
     Actor,
@@ -46,6 +46,17 @@ class RepoFalso:
         self.previo = EstadoPrevio(None, None, None, False)
         self.anterior: dict[str, Any] | None = None
         self.periodo: dict[str, Any] | None = {"peri_id": 5, "peri_estado": "abierto"}
+        self.desglose: dict[int, int] = {}
+        self.guardadas: list[dict[int, int]] = []
+
+    async def especies_validas(self, ids: list[int]) -> bool:
+        return all(i in (1, 2) for i in ids)
+
+    async def especies_lectura(self, registro_id: UUID) -> dict[int, int]:
+        return self.desglose
+
+    async def insertar_especies(self, lect_id: UUID, especies: dict[int, int]) -> None:
+        self.guardadas.append(especies)
 
     async def estado_previo(
         self,
@@ -265,15 +276,81 @@ async def test_registro_07() -> None:
     validador = ValidadorInvariantes(configuracion, repo)  # type: ignore[arg-type]
     op = _operacion()
 
+    # Sin lote vigente no hay dónde atribuir la lectura: sigue bloqueando.
     configuracion.pertenencia = PertenenciaTrampa(
         tram_id=TRAMPA, ubic_id=None, lote_id=None, pred_id=PREDIO, lote_activo=True
     )
     assert await validador.validar(op, AHORA, _actor()) is MotivoRechazo.TRAMPA_NO_PERTENECE_AL_LOTE
 
+    # Trampa de un lote distinto de los de la visita: RF-012 advierte, no bloquea.
     configuracion.pertenencia = PertenenciaTrampa(
         tram_id=TRAMPA, ubic_id=9, lote_id=LOTE + 1, pred_id=PREDIO, lote_activo=True
     )
-    assert await validador.validar(op, AHORA, _actor()) is MotivoRechazo.TRAMPA_NO_PERTENECE_AL_LOTE
+    assert await validador.validar(op, AHORA, _actor()) is None
+
+
+@pytest.mark.regla
+async def test_lect_coincide_lote_lo_calcula_el_servidor() -> None:
+    """RF-012: el servidor compara trampa–lote y pisa el valor que mande el dispositivo."""
+    servicio, repo, configuracion = _servicio()
+    await servicio.aplicar(_actor(), _operacion(datos=_datos_lectura(lect_coincide_lote=False)))
+    assert repo.lecturas[0]["lect_coincide_lote"] is True
+
+    # La trampa pertenece a otro lote -> no coincide (advertencia, la lectura se guarda).
+    repo.lecturas.clear()
+    configuracion.pertenencia = PertenenciaTrampa(
+        tram_id=TRAMPA, ubic_id=9, lote_id=LOTE + 1, pred_id=PREDIO, lote_activo=True
+    )
+    resultado = await servicio.aplicar(_actor(), _operacion(datos=_datos_lectura(lect_coincide_lote=True)))
+    assert resultado.clasificacion is ClasificacionOperacion.ALTA_NUEVA
+    assert repo.lecturas[0]["lect_coincide_lote"] is False
+
+
+async def test_lectura_agrupa_especies_y_calcula_total() -> None:
+    servicio, repo, _ = _servicio()
+    resultado = await servicio.aplicar(
+        _actor(),
+        _operacion(
+            datos=_datos_lectura(
+                lect_especies=[
+                    {"espm_id": 1, "lect_conteo": 7},
+                    {"espm_id": 2, "lect_conteo": 3},
+                    {"espm_id": 1, "lect_conteo": 2},
+                ]
+            )
+        ),
+    )
+    assert resultado.clasificacion is ClasificacionOperacion.ALTA_NUEVA
+    assert repo.lecturas[0]["lect_especimenes"] == 12
+    assert repo.guardadas == [{1: 9, 2: 3}]
+
+
+@pytest.mark.parametrize(
+    "especies",
+    [
+        [{"espm_id": 1, "lect_conteo": 0}],
+        [{"espm_id": 1, "lect_conteo": True}],
+        [{"espm_id": 99, "lect_conteo": 1}],
+    ],
+)
+async def test_rechaza_desglose_invalido(especies: list[dict[str, Any]]) -> None:
+    servicio, repo, _ = _servicio()
+    resultado = await servicio.aplicar(_actor(), _operacion(datos=_datos_lectura(lect_especies=especies)))
+    assert resultado.clasificacion is ClasificacionOperacion.RECHAZADA
+    assert not repo.lecturas
+
+
+async def test_trampa_no_leida_no_admite_especies() -> None:
+    servicio, repo, _ = _servicio()
+    datos = _datos_lectura(
+        lect_leida=False,
+        lect_especimenes=None,
+        lect_justificacion="No encontrada",
+        lect_especies=[{"espm_id": 1, "lect_conteo": 1}],
+    )
+    resultado = await servicio.aplicar(_actor(), _operacion(datos=datos))
+    assert resultado.clasificacion is ClasificacionOperacion.RECHAZADA
+    assert not repo.lecturas
 
 
 @pytest.mark.regla
@@ -357,6 +434,28 @@ async def test_correccion_parcial_conserva_los_datos_de_la_version_anterior() ->
     assert fila["lect_version"] == 2
     assert fila["lect_especimenes"] == 6
     assert fila["lect_observaciones"] == "Primera visita"
+
+
+async def test_correccion_actualiza_desglose_por_especie() -> None:
+    repo = RepoFalso()
+    repo.previo = EstadoPrevio(1, AHORA, AHORA, False)
+    repo.anterior = _datos_lectura()
+    repo.desglose = {1: 4}
+    servicio, _, _ = _servicio(repo=repo)
+    resultado = await servicio.aplicar(
+        _actor(),
+        _operacion(
+            accion=AccionSync.CORREGIR,
+            version=2,
+            datos=_datos_lectura(
+                lect_motivo_correccion="Corrección de identificación",
+                lect_especies=[{"espm_id": 2, "lect_conteo": 3}, {"espm_id": 2, "lect_conteo": 2}],
+            ),
+        ),
+    )
+    assert resultado.clasificacion is ClasificacionOperacion.CORRECCION
+    assert repo.lecturas[0]["lect_especimenes"] == 5
+    assert repo.guardadas == [{2: 5}]
 
 
 async def test_anulacion_marca_la_lectura_sin_borrar_la_anterior() -> None:
@@ -551,36 +650,23 @@ class _RelojFijo:
 
 
 def test_registro_09() -> None:
-    """MTD = M/(T×D) y T×D=0 da nulo.
-
-    La fórmula no está programada en ``mtd.calcular`` (esqueleto): tripwire. Cuando se
-    implemente, este test debe afirmar 12/(3×4)=1.0 y valor None con T×D=0.
-    """
+    """MTD = M/(T×D); sin denominador no hay valor ni contraste."""
     entrada = EntradaMtd(moscas=12, trampas=3, dias_exposicion=Decimal("4"), umbral=Decimal("2.5"))
-
-    with pytest.raises(NoImplementado) as exc:
-        calcular(entrada)
-
-    assert exc.value.estado_http == 501
-    assert exc.value.codigo == "NO_IMPLEMENTADO"
-    assert "Cálculo del MTD" in exc.value.detalle
+    salida = calcular(entrada)
+    assert salida.valor == Decimal("1.000000")
+    assert salida.contraste == ResultadoContraste.POR_DEBAJO_UMBRAL
+    sin_denominador = calcular(EntradaMtd(0, 0, Decimal("0"), Decimal("2.5")))
+    assert sin_denominador.valor is None
+    assert sin_denominador.contraste is None
 
 
 @pytest.mark.regla
 def test_registro_10() -> None:
-    """sin umbral vigente a la fecha del periodo, el contraste es sin_umbral (concepto no_emitido).
-
-    El cálculo vive en ``mtd.calcular`` (esqueleto): tripwire + tokens del contrato de contraste.
-    """
+    """Sin umbral no se emite concepto; la igualdad cuenta como superior."""
     sin_umbral = EntradaMtd(moscas=12, trampas=3, dias_exposicion=Decimal("4"), umbral=None)
-
-    with pytest.raises(NoImplementado) as exc:
-        calcular(sin_umbral)
-
-    assert "Cálculo del MTD" in exc.value.detalle
-    # tokens que la regla debe devolver (d_resultado_contraste, RF-024)
-    assert ResultadoContraste.SIN_UMBRAL.value == "sin_umbral"
-    assert ResultadoContraste.IGUAL_O_SUPERIOR_UMBRAL.value == "igual_o_superior_umbral"
+    assert calcular(sin_umbral).contraste == ResultadoContraste.SIN_UMBRAL
+    igual = EntradaMtd(moscas=12, trampas=3, dias_exposicion=Decimal("4"), umbral=Decimal("1"))
+    assert calcular(igual).contraste == ResultadoContraste.IGUAL_O_SUPERIOR_UMBRAL
 
 
 # ------------------------------------------------------------------ revisión

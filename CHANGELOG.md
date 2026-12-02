@@ -7,6 +7,22 @@ Los comentarios inline del código solo documentan el *por qué* inmediato de un
 (SQLSTATE, regla de BD, decisión de seguridad). La rationale de nivel sprint y los
 pendientes viven aquí, no en el código.
 
+## Sprint 4 · Captura por especie y MTD
+
+- Las lecturas admiten un desglose opcional de conteos positivos; las especies repetidas se suman y una corrección conserva una nueva versión del desglose.
+- El MTD global usa *Ceratitis capitata*, incluidas las lecturas históricas sin desglose. Se calculan además índices por especie con las mismas trampas y exposición, y solo el global determina el concepto.
+- Las lecturas efectivas definen los intervalos de exposición, con fracciones de día. El recálculo de periodos afectados ocurre en la transacción de escritura y conserva sus versiones y lecturas de respaldo.
+- Si no existe exposición calculable, el índice y el concepto vigentes no se muestran; su historial se conserva. Las migraciones `0010` a `0012` están descritas en `bd/CAMBIOS.md`.
+- El resumen del lote y `GET /lotes/{id}/mtd/especies` exponen los índices por especie. La corrección web admite el desglose.
+
+## Sprint 4 · Resultado de lote por sincronización
+
+- `ServicioPlanificacion.aplicar_resultado_lote` deja de lanzar `NoImplementado` y aplica la operación offline de la entidad `planificacion_lote` usando su registro lógico (`plal_sync_id`), guardando `plal_trabajo_en` (momento del trabajo) y exponiendo `fuera_de_fecha` como advertencia sin bloqueo.
+- Mismas reglas que el envío en línea: solo el técnico destinatario, actividad pendiente, lote sin resolver antes y justificación obligatoria cuando la actividad no se ejecutó; se permite visita de respaldo también en `no_ejecutada` (migración `0009`).
+- Un reenvío de la misma operación responde `IDEMPOTENTE_REPETIDA` sin volver a escribir; un conflicto desde otro dispositivo devuelve `RECHAZADA` con `LOTE_YA_RESUELTO`.
+- Pruebas: `tests/modules/planificacion/test_servicio_planificacion.py` y `tests/modules/planificacion/test_reglas.py`.
+- **Pendiente en el móvil:** la cola local todavía guarda solo nombre de lote y estado, sin `plan_id` ni `plal_sync_id`, así que aún no puede emitir esta operación; el envío en línea ya funcionaba.
+
 ## Pendientes técnicos
 
 Extraídos del código en el cierre del Sprint 2 backend (seguían siendo comentarios
@@ -17,14 +33,17 @@ Extraídos del código en el cierre del Sprint 2 backend (seguían siendo coment
    Quedan por registrar `reprocesar_periodo` →
    `sincronizacion.procesador.ProcesadorReproceso`, `verificar_archivo` →
    `imagenes.servicio.ServicioArchivos` y `enviar_correo` → `infra.correo.enviar`.
-2. **Bloques nulos del inicio** — `api/v1/rutas/yo.py`: los bloques `tecnico` /
-   `productor` / `agronomo` de `InicioResumen` van en `null` (nunca valores inventados)
-   hasta que sus módulos estén implementados.
+2. **Bloques del inicio** — `api/v1/rutas/yo.py`: los bloques `agronomo`, `tecnico` y
+   `productor` se calculan desde sus módulos; sin datos, sus campos van en `null` o 0
+   según el esquema (nunca valores inventados).
 3. **Indicadores de lote sin fuente en la BD** — `configuracion.servicio`: no existe
    vista ni función en la BD que calcule los campos obligatorios de `IndicadoresLote`;
    el bloque va en `null` (lo admite el esquema). Depende de la BD (ver `bd/CAMBIOS.md`).
 4. **Foto de perfil** — `identidad.servicio`: `foto_url=None` hasta que el módulo de
    imágenes implemente la URL firmada.
+5. **Cultivo del productor** — `GET /productor/cultivo` sigue respondiendo 501: el campo
+   obligatorio `lotes_revisados` no tiene definición oficial (informe de consumo §9.1.3 y §9.4).
+   Los demás datos ya se calculan en `ServicioConcepto.datos_cultivo`; falta solo esa definición.
 
 ## Reglas sin implementación (backlog de pruebas)
 

@@ -144,6 +144,9 @@ class RepoFalso:
     async def resumen(self, *args: Any) -> Any:
         return self._dar("resumen", *args)
 
+    async def serie_especies(self, *args: Any) -> list[Any]:
+        return []
+
     async def serie(self, *args: Any) -> Any:
         return self._dar("serie", *args)
 

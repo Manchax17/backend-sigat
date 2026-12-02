@@ -1,6 +1,7 @@
 """Casos de uso de concepto y resúmenes. ``ServicioConcepto.reemitir`` implementa
 ``sincronizacion.puertos.PuertoConcepto``."""
 
+from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any
 
@@ -67,12 +68,96 @@ def revision_pendiente(visitas_por_revisar: int) -> str | None:
     return f"{visitas_por_revisar} visitas por revisar"
 
 
+@dataclass(frozen=True, slots=True)
+class DatosCultivo:
+    """Todo ``CultivoProductor`` salvo ``lotes_revisados`` (sin definición) y ``ultimo_mtd`` (sin
+    criterio para elegir un MTD entre varios lotes): ambos pendientes del Owner."""
+
+    cultivo: str | None
+    vigilancia_activa: bool
+    ultima_visita: datetime | None
+    ultima_aplicacion: datetime | None
+    lotes: list[e.LoteCultivo]
+
+
+@dataclass(frozen=True, slots=True)
+class InicioProductorDatos:
+    lotes: int
+    planificaciones_por_responder: int
+    ultima_visita: datetime | None
+
+
+def rango_trampas(trampas: int, primera: str | None, ultima: str | None) -> str | None:
+    """Informe de consumo §5.2 («Trampas del ICA: ICA-001 a ICA-004», origen
+    ``v_trampa_lote_vigente.tram_codigo``): códigos de la primera y la última trampa ubicadas hoy en
+    el lote, por número. Una sola trampa: su código. Ninguna: ``None``."""
+    if trampas <= 0 or primera is None:
+        return None
+    if trampas == 1 or ultima is None or ultima == primera:
+        return primera
+    return f"{primera} a {ultima}"
+
+
+def _mas_reciente(valores: list[datetime | None]) -> datetime | None:
+    presentes = [v for v in valores if v is not None]
+    return max(presentes) if presentes else None
+
+
+def datos_cultivo(filas: list[dict[str, Any]]) -> DatosCultivo:
+    """Arma el cultivo del productor a partir de las filas de ``RepositorioConcepto.cultivo_lotes``.
+
+    * ``cultivo``: la especie (``v_lote_app.cultivo``) cuando todos los lotes que la tienen comparten
+      una sola; si hay varias o ninguna, ``None`` (no se elige una).
+    * ``vigilancia_activa``: ``True`` si ALGÚN lote tiene periodo de trampeo abierto (definición por lote
+      de ``v_lote_app``). La agregación «alguno» es una interpretación PROVISIONAL, pendiente de
+      confirmación del Owner.
+    * ``ultima_visita`` / ``ultima_aplicacion``: la más reciente entre los lotes (PW01: ``max``)."""
+    lotes = [
+        e.LoteCultivo(
+            lote_id=f["lote_id"],
+            lote_descripcion=f["lote_descripcion"],
+            mtd=f["mtd"],
+            rango_trampas=rango_trampas(int(f["trampas"] or 0), f["primera_trampa"], f["ultima_trampa"]),
+            ultima_visita=f["ultima_visita"],
+            ultima_aplicacion=f["ultima_aplicacion"],
+            cosecha_esperada=f["cosecha_esperada"],
+            volumen_esperado=f["volumen_esperado"],
+            concepto=f["concepto"],
+        )
+        for f in filas
+    ]
+    especies = {f["cultivo"] for f in filas if f["cultivo"] is not None}
+    return DatosCultivo(
+        cultivo=especies.pop() if len(especies) == 1 else None,
+        vigilancia_activa=any(bool(f["vigilancia_activa"]) for f in filas),
+        ultima_visita=_mas_reciente([lote.ultima_visita for lote in lotes]),
+        ultima_aplicacion=_mas_reciente([lote.ultima_aplicacion for lote in lotes]),
+        lotes=lotes,
+    )
+
+
+def armar_cultivo(datos: DatosCultivo, lotes_revisados: int) -> e.CultivoProductor:
+    """``CultivoProductor`` completo. ``ultimo_mtd`` va en ``None``: el MTD de cada lote viaja en
+    ``lotes[].mtd`` y no hay criterio aprobado para elegir uno solo."""
+    return e.CultivoProductor(
+        cultivo=datos.cultivo,
+        vigilancia_activa=datos.vigilancia_activa,
+        lotes_revisados=lotes_revisados,
+        ultima_visita=datos.ultima_visita,
+        ultimo_mtd=None,
+        ultima_aplicacion=datos.ultima_aplicacion,
+        lotes=datos.lotes,
+    )
+
+
 class ServicioConcepto:
     def __init__(self, repo: RepositorioConcepto, zona_horaria: str = ZONA_PREDETERMINADA) -> None:
         self._repo = repo
         self._zona = zona_horaria
 
-    async def reemitir(self, peri_id: int, indi_id: int, motivo: str) -> None:
+    async def reemitir(
+        self, peri_id: int, indi_id: int, motivo: str, fecha_observada: date | None = None
+    ) -> None:
         """Emite versión n+1 del concepto del periodo: ``apto`` (por_debajo_umbral), ``no_apto``
         (igual_o_superior_umbral) o ``no_emitido`` (sin_umbral). ``conc_fecha_efecto`` = fecha de
         observación del registro que lo disparó. Si el resultado no cambia, no crea versión."""
@@ -85,7 +170,7 @@ class ServicioConcepto:
         if vigente is not None and str(vigente) == resultado.value:
             return
 
-        fecha_efecto = datos.get("fecha_efecto")
+        fecha_efecto = fecha_observada or datos.get("fecha_efecto")
         if isinstance(fecha_efecto, datetime):
             fecha_efecto = fecha_efecto.date()
         elif not isinstance(fecha_efecto, date):
@@ -116,10 +201,23 @@ class ServicioConcepto:
 
         periodos = [e.PeriodoTrampeo(**p) for p in await self._repo.periodos(lote_id)]
         serie = [e.PuntoMtd(**p) for p in await self._repo.serie(actor.usua_id, lote_id, None, None)]
+        especies = [e.PuntoMtdEspecie(**p) for p in await self._repo.serie_especies(lote_id, None, None)]
+        if serie and fila.get("mtd") is not None:
+            ultimo_periodo = max(serie, key=lambda p: (p.peri_fin, p.peri_id)).peri_id
+            especies = [p for p in especies if p.peri_id == ultimo_periodo]
+        else:
+            especies = []
         etapa_dict = await self._repo.etapa(lote_id, None, self._zona)
         etapa = etapa_lote(etapa_dict)
         # Excluir los campos que el servicio construye explícitamente para evitar colisión de kwargs.
-        _construidos = {"mtd_es_estimacion", "periodo_actual", "etapa", "revision_pendiente", "serie"}
+        _construidos = {
+            "mtd_es_estimacion",
+            "periodo_actual",
+            "etapa",
+            "revision_pendiente",
+            "serie",
+            "mtd_por_especie",
+        }
         datos = {k: v for k, v in fila.items() if k in e.ResumenLote.model_fields and k not in _construidos}
         return e.ResumenLote(
             **datos,
@@ -128,6 +226,7 @@ class ServicioConcepto:
             etapa=etapa,
             revision_pendiente=revision_pendiente(int(fila.get("visitas_por_revisar") or 0)),
             serie=serie,
+            mtd_por_especie=especies,
         )
 
     async def serie_mtd(
@@ -144,6 +243,16 @@ class ServicioConcepto:
     async def periodos(self, actor: Actor, lote_id: int) -> list[e.PeriodoTrampeo]:
         await self._exigir_lote_visible(actor, lote_id)
         return [e.PeriodoTrampeo(**f) for f in await self._repo.periodos(lote_id)]
+
+    async def serie_mtd_especies(
+        self, actor: Actor, lote_id: int, desde: date | None, hasta: date | None
+    ) -> list[e.PuntoMtdEspecie]:
+        if desde is not None and hasta is not None and desde > hasta:
+            raise ReglaNegocio(
+                "La fecha inicial no puede ser posterior a la final.", codigo="RANGO_FECHAS_INVALIDO"
+            )
+        await self._exigir_lote_visible(actor, lote_id)
+        return [e.PuntoMtdEspecie(**f) for f in await self._repo.serie_especies(lote_id, desde, hasta)]
 
     async def versiones_mtd(self, actor: Actor, lote_id: int, peri_id: int) -> list[e.VersionMtd]:
         await self._exigir_lote_visible(actor, lote_id)
@@ -168,6 +277,31 @@ class ServicioConcepto:
         await self._exigir_lote_visible(actor, lote_id)
         return etapa_lote(await self._repo.etapa(lote_id, fecha, self._zona))
 
+    async def datos_cultivo(self, actor: Actor) -> DatosCultivo:
+        """Lotes activos y visibles del actor (``fn_lotes_visibles``) con sus indicadores (PW01/PW02).
+        Nunca incluye lotes ajenos; sin lotes devuelve una lista vacía."""
+        return datos_cultivo(await self._repo.cultivo_lotes(actor.usua_id))
+
     async def cultivo_productor(self, actor: Actor) -> e.CultivoProductor:
-        """Solo PRODUCTOR: sus lotes (predios de los que es dueño)."""
-        raise NoImplementado("Cultivo del productor")
+        """GET /productor/cultivo. Sigue respondiendo 501: ``lotes_revisados`` es obligatorio en el
+        contrato y no tiene definición (informe de consumo §9.1.3 y §9.4: el rótulo es erróneo, el
+        valor sería ``count(lectura_trampa)`` y no se define su alcance). Pendiente del Owner.
+        Cuando se defina: ``armar_cultivo(await self.datos_cultivo(actor), lotes_revisados)``."""
+        raise NoImplementado(
+            "Cultivo del productor: falta la definición oficial de lotes_revisados (pendiente del Owner)"
+        )
+
+    async def inicio_productor(self, actor: Actor) -> InicioProductorDatos:
+        """Bloque ``productor`` de GET /yo/inicio (PW01). ``ultimo_mtd`` no se incluye: no hay un
+        criterio aprobado para elegir un MTD entre varios lotes (pendiente del Owner)."""
+        datos = await self.datos_cultivo(actor)
+        return InicioProductorDatos(
+            lotes=len(datos.lotes),
+            planificaciones_por_responder=await self._repo.planificaciones_por_responder(actor.usua_id),
+            ultima_visita=datos.ultima_visita,
+        )
+
+    async def ultimo_mtd_visibles(self, actor: Actor) -> float | None:
+        """Bloque ``productor`` de GET /yo/inicio: MTD del periodo más reciente entre los
+        lotes visibles del actor (None mientras no haya periodos con MTD)."""
+        return await self._repo.ultimo_mtd_visibles(actor.usua_id)

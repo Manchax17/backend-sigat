@@ -46,6 +46,7 @@ from sigat_api.modules.notificaciones.repositorio import RepositorioNotificacion
 from sigat_api.modules.notificaciones.servicio import ServicioNotificaciones
 from sigat_api.modules.planificacion.repositorio import RepositorioPlanificacion
 from sigat_api.modules.planificacion.servicio import ServicioPlanificacion
+from sigat_api.modules.registro.mtd import MotorMtd
 from sigat_api.modules.registro.repositorio import RepositorioRegistro
 from sigat_api.modules.registro.servicio import ServicioConsultaRegistro, ServicioRegistro, ServicioRevision
 from sigat_api.modules.registro.validador import ValidadorInvariantes
@@ -176,6 +177,44 @@ def servicio_planificacion(con: ConexionDep) -> ServicioPlanificacion:
     return ServicioPlanificacion(RepositorioPlanificacion(con))
 
 
+class _ReprocesoLectura:
+    def __init__(self, con: ConexionDep) -> None:
+        self._con = con
+
+    async def reprocesar_lectura(self, lote_id: int, observado_en: datetime, oper_id: int) -> None:
+        from sqlalchemy import text
+
+        periodos = (
+            (
+                await self._con.execute(
+                    text("""
+SELECT p.peri_id, (:observado AT TIME ZONE pr.pred_zona_horaria)::date AS fecha_efecto
+FROM sigat.periodo_trampeo p
+JOIN sigat.lote l ON l.lote_id = p.lote_id
+JOIN sigat.predio pr ON pr.pred_id = l.pred_id
+WHERE p.lote_id = :lote AND p.peri_fin >= (:observado AT TIME ZONE pr.pred_zona_horaria)::date
+ORDER BY p.peri_inicio, p.peri_id
+"""),
+                    {"lote": lote_id, "observado": observado_en},
+                )
+            )
+            .mappings()
+            .all()
+        )
+        motor = MotorMtd(self._con)
+        concepto = ServicioConcepto(RepositorioConcepto(self._con))
+        for periodo in periodos:
+            peri_id = int(periodo["peri_id"])
+            indice = await motor.recalcular_periodo(peri_id, f"Cambio en lectura, operación {oper_id}")
+            if indice is not None:
+                await concepto.reemitir(
+                    peri_id,
+                    indice,
+                    f"Cambio en lectura, operación {oper_id}",
+                    fecha_observada=periodo["fecha_efecto"],
+                )
+
+
 def servicio_registro(con: ConexionDep) -> ServicioRegistro:
     repo = RepositorioRegistro(con)
     configuracion_registro = _AdaptadorConfiguracionParaRegistro(RepositorioConfiguracion(con))
@@ -187,6 +226,7 @@ def servicio_registro(con: ConexionDep) -> ServicioRegistro:
         operaciones=operaciones,
         configuracion=configuracion_registro,
         reloj=_reloj(),
+        reproceso=_ReprocesoLectura(con),
     )
 
 

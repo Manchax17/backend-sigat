@@ -1,10 +1,19 @@
 from collections.abc import Callable
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
+
+from pydantic import ValidationError
 
 from sigat_api.compartido.contratos import OperacionCampo, ResultadoAplicacion
-from sigat_api.compartido.errores import Conflicto, NoEncontrado, NoImplementado, ReglaNegocio
+from sigat_api.compartido.errores import (
+    Conflicto,
+    NoEncontrado,
+    NoImplementado,
+    PreCondicionFallida,
+    ReglaNegocio,
+)
 from sigat_api.compartido.esquemas import Pagina
 from sigat_api.compartido.tipos import AccionSync, Actor, ClasificacionOperacion, EntidadSync, EstadoRevision
 from sigat_api.infra.reloj import Reloj
@@ -12,8 +21,9 @@ from sigat_api.modules.registro import dominio
 from sigat_api.modules.registro import esquemas as e
 from sigat_api.modules.registro.cursor import TAMANO_PAGINA, codificar, decodificar
 from sigat_api.modules.registro.dominio import MENSAJES, MotivoRechazo
-from sigat_api.modules.registro.puertos import PuertoConfiguracion, PuertoOperaciones
-from sigat_api.modules.registro.repositorio import RepositorioRegistro
+from sigat_api.modules.registro.especies import agrupar_especies
+from sigat_api.modules.registro.puertos import PuertoConfiguracion, PuertoOperaciones, PuertoReproceso
+from sigat_api.modules.registro.repositorio import COLUMNAS_APLICACION, COLUMNAS_COSECHA, RepositorioRegistro
 from sigat_api.modules.registro.validador import ValidadorInvariantes
 
 LIMITE_ACTIVIDAD_RECIENTE = 10
@@ -27,12 +37,14 @@ class ServicioRegistro:
         operaciones: PuertoOperaciones,
         configuracion: PuertoConfiguracion,
         reloj: Reloj,
+        reproceso: PuertoReproceso | None = None,
     ) -> None:
         self._repo = repo
         self._validador = validador
         self._operaciones = operaciones
         self._configuracion = configuracion
         self._reloj = reloj
+        self._reproceso = reproceso
 
     async def aplicar(self, actor: Actor, op: OperacionCampo) -> ResultadoAplicacion:
         ahora = self._reloj.ahora()
@@ -102,6 +114,21 @@ class ServicioRegistro:
             anterior = await self._repo.lectura_vigente(op.registro_id) or {}
         datos = dict(anterior)
         datos.update({k: v for k, v in op.datos.items() if k in anterior or k in _DATOS_LECTURA})
+        especies: dict[int, int] = {}
+        if "lect_especies" in op.datos:
+            especies = agrupar_especies(op.datos["lect_especies"])
+            if especies:
+                datos["lect_especimenes"] = sum(especies.values())
+        elif (
+            op.version > 1 and anterior and datos.get("lect_especimenes") == anterior.get("lect_especimenes")
+        ):
+            especies = await self._repo.especies_lectura(op.registro_id)
+
+        # RF-012 en el servidor: la comparación trampa–lote la decide el backend, no el
+        # dispositivo. False = la trampa no pertenece a ninguno de los lotes de la visita
+        # (advertencia, no bloquea; v_registro_campo.lo_visita_la cuenta trampas fuera).
+        visi_id = UUID(str(op.datos["visi_id"]))
+        coincide_lote = pertenencia.lote_id in await self._repo.visita_lotes(visi_id)
 
         fila: dict[str, object] = {
             **datos,
@@ -117,13 +144,18 @@ class ServicioRegistro:
         }
         if fila.get("ubic_id") is None:
             fila["ubic_id"] = pertenencia.ubic_id
+        fila["lect_coincide_lote"] = coincide_lote  # el del dispositivo se ignora (RF-012)
         fila["lect_anulada"] = op.accion == AccionSync.ANULAR
         if op.accion == AccionSync.ANULAR:
             fila["lect_motivo_anulacion"] = op.datos.get("lect_motivo_anulacion")
         else:
             fila.pop("lect_motivo_anulacion", None)
 
-        await self._repo.insertar_version("lectura_trampa", fila)
+        lect_id = await self._repo.insertar_version("lectura_trampa", fila)
+        if especies and op.accion != AccionSync.ANULAR:
+            await self._repo.insertar_especies(lect_id, especies)
+        if self._reproceso is not None:
+            await self._reproceso.reprocesar_lectura(pertenencia.lote_id, op.t_observacion, op.oper_id)
         return ResultadoAplicacion(clasificacion)
 
     @staticmethod
@@ -136,30 +168,202 @@ class ServicioRegistro:
 
     # --- escrituras en línea de la web (pasan por el mismo camino) ---------------------------
     async def registrar_aplicacion(self, actor: Actor, s: e.NuevaAplicacion) -> e.Aplicacion:
-        """Productor desde la web (``registerApplication``). Construye una ``OperacionCampo`` con
-        ``PuertoOperaciones.registrar_operacion_en_linea`` y llama a ``aplicar``. Linaje autorreporte."""
-        raise NoImplementado("Registrar aplicación")
+        """Alta web del productor (HU-01). Reenviar el mismo ``apli_registro_id`` y contenido no duplica."""
+        propios = s.model_dump(exclude={"apli_registro_id", "t_observacion"})
+        propios["apli_t_observacion"] = s.t_observacion
+        await self._registrar_autorreporte(
+            actor, "aplicacion_fitosanitaria", "apli", s.apli_registro_id, s.lote_id, s.t_observacion, propios
+        )
+        fila = await self._repo.aplicacion_vigente(s.apli_registro_id)
+        if fila is None:
+            raise NoEncontrado("La aplicación no existe.", codigo="APLICACION_NO_ENCONTRADA")
+        return e.Aplicacion(**fila)
 
     async def registrar_cosecha(self, actor: Actor, s: e.NuevaCosecha) -> e.Cosecha:
-        """Web ``saveHarvest``: si ya existe la cosecha del lote, el front usa ``nueva_version_cosecha``."""
-        raise NoImplementado("Registrar cosecha")
+        """Alta web del productor. P-04 (una cosecha abierta por lote) la impone la BD -> 409."""
+        propios = s.model_dump(exclude={"cose_registro_id", "t_observacion"})
+        propios["cose_t_observacion"] = s.t_observacion
+        await self._registrar_autorreporte(
+            actor, "cosecha", "cose", s.cose_registro_id, s.lote_id, s.t_observacion, propios
+        )
+        fila = await self._repo.cosecha_vigente(s.cose_registro_id)
+        if fila is None:
+            raise NoEncontrado("La cosecha no existe.", codigo="COSECHA_NO_ENCONTRADA")
+        return e.Cosecha(**fila)
+
+    async def _registrar_autorreporte(
+        self,
+        actor: Actor,
+        entidad: str,
+        prefijo: str,
+        registro_id: UUID,
+        lote_id: int,
+        t_observacion: datetime,
+        propios: dict[str, Any],
+    ) -> None:
+        original = await self._repo.autorreporte_original(entidad, registro_id)
+        if original is not None:
+            if original["usua_id"] == actor.usua_id and all(original[k] == v for k, v in propios.items()):
+                return
+            raise Conflicto(
+                "Ya existe un registro con ese identificador y otro contenido.", codigo="REGISTRO_EXISTENTE"
+            )
+
+        ahora = self._reloj.ahora()
+        motivo = await self._validador.validar_alta_autorreporte(lote_id, t_observacion, ahora, actor)
+        if motivo == MotivoRechazo.SIN_PERMISO_SOBRE_LOTE:
+            raise NoEncontrado("El lote no existe.", codigo="LOTE_NO_ENCONTRADO")
+        if motivo is not None:
+            raise ReglaNegocio(MENSAJES[motivo], codigo=motivo.value)
+
+        oper_id = await self._operaciones.registrar_operacion_en_linea(
+            actor, entidad, AccionSync.CREAR.value, str(registro_id), 1, _serializable(propios), ahora
+        )
+        await self._repo.insertar_version(
+            entidad,
+            {
+                **propios,
+                f"{prefijo}_registro_id": registro_id,
+                f"{prefijo}_version": 1,
+                f"{prefijo}_linaje": dominio.linaje_de(actor).value,
+                f"{prefijo}_t_captura": ahora,
+                "usua_id": actor.usua_id,
+                "disp_id": actor.disp_id,
+                "oper_id": oper_id,
+            },
+        )
 
     async def nueva_version_aplicacion(
         self, actor: Actor, registro_id: UUID, s: e.NuevaVersionAutorreporte
     ) -> e.Aplicacion:
         """Solo el autor. ``version_esperada`` != vigente -> 412."""
-        raise NoImplementado("Corregir aplicación")
+        await self._nueva_version_autorreporte(actor, "aplicacion_fitosanitaria", "apli", registro_id, s)
+        fila = await self._repo.aplicacion_vigente(registro_id)
+        if fila is None:
+            raise _autorreporte_no_encontrado()
+        return e.Aplicacion(**fila)
 
     async def nueva_version_cosecha(
         self, actor: Actor, registro_id: UUID, s: e.NuevaVersionAutorreporte
     ) -> e.Cosecha:
-        raise NoImplementado("Corregir cosecha")
+        """Completar la cosecha real es una corrección. Reabrir una cosecha choca con P-04 (409)."""
+        await self._nueva_version_autorreporte(actor, "cosecha", "cose", registro_id, s)
+        fila = await self._repo.cosecha_vigente(registro_id)
+        if fila is None:
+            raise _autorreporte_no_encontrado()
+        return e.Cosecha(**fila)
+
+    async def _nueva_version_autorreporte(
+        self, actor: Actor, entidad: str, prefijo: str, registro_id: UUID, s: e.NuevaVersionAutorreporte
+    ) -> None:
+        vigente = await self._repo.autorreporte_vigente(entidad, registro_id)
+        if vigente is None or vigente["usua_id"] != actor.usua_id:
+            raise _autorreporte_no_encontrado()
+        if not await self._configuracion.lote_visible(actor.usua_id, int(vigente["lote_id"])):
+            raise _autorreporte_no_encontrado()
+        if vigente[f"{prefijo}_anulada"]:
+            raise Conflicto("El registro está anulado y no admite más versiones.", codigo="REGISTRO_ANULADO")
+        version = int(vigente[f"{prefijo}_version"])
+        if s.version_esperada != version:
+            raise PreCondicionFallida(
+                f"El registro cambió: la versión vigente es la {version}.", codigo="VERSION_DESACTUALIZADA"
+            )
+
+        no_editables = sorted(set(s.cambios) - _EDITABLES[entidad])
+        if no_editables:
+            raise ReglaNegocio(
+                f"No se pueden modificar: {', '.join(no_editables)}.", codigo="CAMPO_NO_MODIFICABLE"
+            )
+        propios = {c: vigente[c] for c in _COLUMNAS_PROPIAS[entidad]}
+        if s.accion == AccionSync.CORREGIR.value:
+            if not s.cambios:
+                raise ReglaNegocio("Indique al menos un cambio.", codigo="SIN_CAMBIOS")
+            propios = _corregidos(entidad, prefijo, registro_id, {**propios, **s.cambios})
+        elif s.cambios:
+            raise ReglaNegocio("Una anulación no lleva cambios.", codigo="VALOR_NO_VALIDO")
+
+        ahora = self._reloj.ahora()
+        oper_id = await self._operaciones.registrar_operacion_en_linea(
+            actor, entidad, s.accion, str(registro_id), version + 1, _serializable(s.cambios), ahora,
+            motivo=s.motivo,
+        )  # fmt: skip
+        anulada = s.accion == AccionSync.ANULAR.value
+        await self._repo.insertar_version(
+            entidad,
+            {
+                **propios,
+                f"{prefijo}_registro_id": registro_id,
+                f"{prefijo}_version": version + 1,
+                f"{prefijo}_linaje": vigente[f"{prefijo}_linaje"],
+                f"{prefijo}_t_captura": ahora,
+                f"{prefijo}_anulada": anulada,
+                f"{prefijo}_motivo_anulacion": s.motivo if anulada else None,
+                "usua_id": actor.usua_id,
+                "disp_id": actor.disp_id,
+                "oper_id": oper_id,
+            },
+        )
 
     async def corregir_lectura(self, actor: Actor, registro_id: UUID, s: e.CorreccionLectura) -> e.Lectura:
         """Agrónomo (web 'corregir', motivo obligatorio). Versión n+1 con mismo t_observacion y
         ``lect_motivo_correccion`` (BD v9); su operación es 'corregir' con el dispositivo web de la sesión.
-        Dispara el reproceso del periodo. El estado pasa a 'corregido' en v_lectura_revision."""
-        raise NoImplementado("Corregir lectura")
+        El estado pasa a 'corregido' en v_lectura_revision."""
+        if not await self._repo.lectura_visible(actor.usua_id, False, registro_id):
+            raise _lectura_no_encontrada()
+        await self._repo.bloquear_lectura(registro_id)
+        anterior = await self._repo.lectura_vigente(registro_id)
+        if anterior is None or anterior.get("lect_anulada"):
+            raise _lectura_no_encontrada()
+        if actor.disp_id is None:
+            raise ReglaNegocio(
+                "La sesión no tiene dispositivo registrado.", codigo="DISPOSITIVO_NO_REGISTRADO"
+            )
+        datos: dict[str, Any] = {
+            "visi_id": str(anterior["visi_id"]),
+            "tram_id": anterior["tram_id"],
+            "cond_id": s.cond_id if s.cond_id is not None else anterior["cond_id"],
+            "lect_leida": True,
+            "lect_especimenes": s.lect_especimenes,
+            "lect_motivo_correccion": s.motivo.strip(),
+        }
+        if s.lect_observaciones is not None:
+            datos["lect_observaciones"] = s.lect_observaciones
+        if s.lect_especies is not None:
+            datos["lect_especies"] = [especie.model_dump() for especie in s.lect_especies]
+        ahora = self._reloj.ahora()
+        version = int(anterior["lect_version"]) + 1
+        oper_id = await self._operaciones.registrar_operacion_en_linea(
+            actor,
+            EntidadSync.LECTURA_TRAMPA.value,
+            AccionSync.CORREGIR.value,
+            str(registro_id),
+            version,
+            datos,
+            ahora,
+        )
+        resultado = await self.aplicar(
+            actor,
+            OperacionCampo(
+                oper_id=oper_id,
+                cliente_id=uuid4(),
+                disp_id=actor.disp_id,
+                entidad=EntidadSync.LECTURA_TRAMPA,
+                accion=AccionSync.CORREGIR,
+                registro_id=registro_id,
+                version=version,
+                linaje=None,
+                t_observacion=anterior["lect_t_observacion"],
+                t_captura=ahora,
+                deriva_reloj_seg=None,
+                datos=datos,
+            ),
+        )
+        if resultado.clasificacion != ClasificacionOperacion.CORRECCION:
+            raise ReglaNegocio(resultado.motivo or "No se pudo corregir la lectura.", codigo=resultado.codigo)
+        lectura = await self._repo.lectura_por_registro(registro_id)
+        if lectura is None:
+            raise _lectura_no_encontrada()
+        return e.Lectura(**lectura)
 
     async def anular_lectura(self, actor: Actor, registro_id: UUID, s: e.AnulacionRegistro) -> e.Lectura:
         """Agrónomo (web 'rechazar'). Versión n+1 anulada; sale del MTD; dispara reproceso."""
@@ -416,6 +620,10 @@ class ServicioConsultaRegistro:
             **_visita(fila).model_dump(), lecturas=[e.Lectura(**lect) for lect in lecturas]
         )
 
+    async def ultima_visita(self, actor: Actor) -> datetime | None:
+        """Bloque ``productor`` de GET /yo/inicio: inicio de la última visita a lotes visibles."""
+        return await self._repo.ultima_visita_visible(actor.usua_id)
+
     async def lecturas(
         self,
         actor: Actor,
@@ -447,10 +655,20 @@ class ServicioConsultaRegistro:
     async def aplicaciones(
         self, actor: Actor, lote_id: int | None, cursor: str | None
     ) -> Pagina[e.Aplicacion]:
-        raise NoImplementado("Aplicaciones")
+        """Versión vigente de cada aplicación de los lotes visibles (las anuladas no salen)."""
+        filas = await self._repo.autorreportes(
+            "aplicacion_fitosanitaria", actor.usua_id, lote_id, decodificar(cursor), TAMANO_PAGINA + 1
+        )
+        items = [e.Aplicacion(**f) for f in filas]
+        return _pagina(items, filas, lambda f: codificar(f["t_observacion"], f["apli_registro_id"]))
 
     async def cosechas(self, actor: Actor, lote_id: int | None, cursor: str | None) -> Pagina[e.Cosecha]:
-        raise NoImplementado("Cosechas")
+        """Versión vigente de cada cosecha de los lotes visibles (las anuladas no salen)."""
+        filas = await self._repo.autorreportes(
+            "cosecha", actor.usua_id, lote_id, decodificar(cursor), TAMANO_PAGINA + 1
+        )
+        items = [e.Cosecha(**f) for f in filas]
+        return _pagina(items, filas, lambda f: codificar(f["t_observacion"], f["cose_registro_id"]))
 
     async def actividad(
         self,
@@ -503,7 +721,7 @@ _DATOS_LECTURA = frozenset(
         "atra_id",
         "lect_observaciones",
         "lect_precision_m",
-        "lect_coincide_lote",
+        # lect_coincide_lote NO viene del dispositivo: lo calcula el servidor (RF-012).
         "lect_motivo_correccion",
     }
 )
@@ -513,3 +731,46 @@ def _instante(valor: object) -> datetime:
     if isinstance(valor, datetime):
         return valor
     return datetime.fromisoformat(str(valor).replace("Z", "+00:00"))
+
+
+def _serializable(valores: dict[str, Any]) -> dict[str, object]:
+    """JSON canónico para la huella de ``operacion_sync`` (RFC 8785 no admite Decimal ni fechas)."""
+    return {
+        clave: valor.isoformat()
+        if isinstance(valor, date)
+        else str(valor)
+        if isinstance(valor, Decimal)
+        else valor
+        for clave, valor in valores.items()
+    }
+
+
+_COLUMNAS_PROPIAS = {"aplicacion_fitosanitaria": COLUMNAS_APLICACION, "cosecha": COLUMNAS_COSECHA}
+# El lote y la fecha de observación no cambian entre versiones (RN-009; la BD lo impone).
+_EDITABLES = {
+    "aplicacion_fitosanitaria": COLUMNAS_APLICACION - {"lote_id", "apli_t_observacion"},
+    "cosecha": COLUMNAS_COSECHA - {"lote_id", "cose_t_observacion"},
+}
+_MODELO_ALTA: dict[str, type[e.NuevaAplicacion] | type[e.NuevaCosecha]] = {
+    "aplicacion_fitosanitaria": e.NuevaAplicacion,
+    "cosecha": e.NuevaCosecha,
+}
+
+
+def _corregidos(entidad: str, prefijo: str, registro_id: UUID, valores: dict[str, Any]) -> dict[str, Any]:
+    """Valida la versión corregida con las mismas reglas del alta y devuelve los valores normalizados."""
+    t_observacion = valores.pop(f"{prefijo}_t_observacion")
+    try:
+        modelo = _MODELO_ALTA[entidad](
+            **valores, **{f"{prefijo}_registro_id": registro_id, "t_observacion": t_observacion}
+        )
+    except ValidationError as error:
+        mensaje = error.errors()[0]["msg"].removeprefix("Value error, ")
+        raise ReglaNegocio(mensaje, codigo="VALOR_NO_VALIDO") from error
+    normalizados = modelo.model_dump(exclude={f"{prefijo}_registro_id", "t_observacion"})
+    normalizados[f"{prefijo}_t_observacion"] = t_observacion
+    return normalizados
+
+
+def _autorreporte_no_encontrado() -> NoEncontrado:
+    return NoEncontrado("El registro no existe.", codigo="REGISTRO_NO_ENCONTRADO")

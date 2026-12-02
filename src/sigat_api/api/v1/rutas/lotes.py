@@ -110,6 +110,15 @@ async def periodos(lote_id: int, actor: ActorDep, svc: Concepto) -> list[ec.Peri
 
 
 @router.get(
+    "/{lote_id}/mtd/especies", response_model=list[ec.PuntoMtdEspecie], summary="Serie de MTD por especie"
+)
+async def serie_mtd_especies(
+    lote_id: int, actor: ActorDep, svc: Concepto, desde: date | None = None, hasta: date | None = None
+) -> list[ec.PuntoMtdEspecie]:
+    return await svc.serie_mtd_especies(actor, lote_id, desde, hasta)
+
+
+@router.get(
     "/{lote_id}/periodos/{peri_id}/mtd/versiones",
     response_model=list[ec.VersionMtd],
     summary="Recálculos del MTD de un periodo",

@@ -21,7 +21,7 @@ class PuertoResultadoPlanificacion(Protocol):
 class PuertoRecalculo(Protocol):
     """Implementa: registro.mtd.MotorMtd (lo usa el procesador de reproceso)."""
 
-    async def recalcular_periodo(self, peri_id: int, motivo: str) -> int: ...
+    async def recalcular_periodo(self, peri_id: int, motivo: str) -> int | None: ...
 
 
 class PuertoConcepto(Protocol):

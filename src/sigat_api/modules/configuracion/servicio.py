@@ -231,6 +231,10 @@ class ServicioLotes:
         """Total de lotes visibles que superan el umbral para este agronomo"""
         return await self._repo.contar_lotes_sobre_umbral(actor.usua_id)
 
+    async def contar_visibles(self, actor: Actor) -> int:
+        """Bloque ``productor`` de GET /yo/inicio: total de lotes visibles para el actor."""
+        return await self._repo.contar_lotes_visibles(actor.usua_id)
+
 
 class ServicioTrampas:
     def __init__(self, repo: RepositorioConfiguracion, cola: Cola | None = None) -> None:

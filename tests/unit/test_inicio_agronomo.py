@@ -1,4 +1,4 @@
-"""Pruebas unitarias para el endpoint GET /api/v1/yo/inicio con rol AGRONOMO_SUPERVISOR."""
+"""Pruebas unitarias para el endpoint GET /api/v1/yo/inicio (bloques por rol)."""
 
 import os
 from unittest.mock import AsyncMock
@@ -7,11 +7,14 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from sigat_api.api.fabricas import (
+    servicio_concepto,
+    servicio_consulta_registro,
     servicio_lotes,
     servicio_notificaciones,
     servicio_perfil,
     servicio_planificacion,
     servicio_revision,
+    servicio_sincronizacion,
 )
 from sigat_api.compartido.tipos import Cliente, RolCodigo
 from sigat_api.config import Configuracion
@@ -26,25 +29,38 @@ def _generar_token(rol: RolCodigo, usua_id: int = 1) -> str:
     return token
 
 
+def _preparar_inicio(cliente: TestClient) -> dict[str, AsyncMock]:
+    """Sobrescribe TODAS las dependencias de /yo/inicio (sin BD en pruebas unitarias)."""
+    mocks: dict[str, AsyncMock] = {}
+    for nombre in (
+        servicio_notificaciones,
+        servicio_revision,
+        servicio_planificacion,
+        servicio_lotes,
+        servicio_sincronizacion,
+        servicio_concepto,
+        servicio_consulta_registro,
+    ):
+        mocks[nombre.__name__] = AsyncMock()
+        cliente.app.dependency_overrides[nombre] = lambda m=mocks[nombre.__name__]: m
+    return mocks
+
+
 # --- 1. Resumen de inicio ---
 def test_inicio_agronomo_devuelve_indicadores(cliente: TestClient) -> None:
-    mock_notis = AsyncMock()
+    mocks = _preparar_inicio(cliente)
+    mock_notis = mocks["servicio_notificaciones"]
     mock_notis.conteo.return_value.no_leidas = 2
 
-    mock_revision = AsyncMock()
+    mock_revision = mocks["servicio_revision"]
     mock_revision.contar_por_revisar.return_value = 5
 
-    mock_planif = AsyncMock()
+    mock_planif = mocks["servicio_planificacion"]
     mock_planif.contar_pendientes.return_value = 3
     mock_planif.contar_en_curso.return_value = 1
 
-    mock_lotes = AsyncMock()
+    mock_lotes = mocks["servicio_lotes"]
     mock_lotes.contar_sobre_umbral.return_value = 4
-
-    cliente.app.dependency_overrides[servicio_notificaciones] = lambda: mock_notis
-    cliente.app.dependency_overrides[servicio_revision] = lambda: mock_revision
-    cliente.app.dependency_overrides[servicio_planificacion] = lambda: mock_planif
-    cliente.app.dependency_overrides[servicio_lotes] = lambda: mock_lotes
 
     token = _generar_token(RolCodigo.AGRONOMO_SUPERVISOR, usua_id=10)
 
@@ -66,17 +82,13 @@ def test_inicio_agronomo_devuelve_indicadores(cliente: TestClient) -> None:
 
 
 def test_inicio_otro_rol_no_incluye_bloque_agronomo(cliente: TestClient) -> None:
-    mock_notis = AsyncMock()
+    mocks = _preparar_inicio(cliente)
+    mock_notis = mocks["servicio_notificaciones"]
     mock_notis.conteo.return_value.no_leidas = 0
 
-    mock_revision = AsyncMock()
-    mock_planif = AsyncMock()
-    mock_lotes = AsyncMock()
-
-    cliente.app.dependency_overrides[servicio_notificaciones] = lambda: mock_notis
-    cliente.app.dependency_overrides[servicio_revision] = lambda: mock_revision
-    cliente.app.dependency_overrides[servicio_planificacion] = lambda: mock_planif
-    cliente.app.dependency_overrides[servicio_lotes] = lambda: mock_lotes
+    mock_revision = mocks["servicio_revision"]
+    mock_planif = mocks["servicio_planificacion"]
+    mock_lotes = mocks["servicio_lotes"]
 
     token = _generar_token(RolCodigo.ADMINISTRADOR, usua_id=1)
 
@@ -97,6 +109,81 @@ def test_inicio_sin_token_da_401(cliente: TestClient) -> None:
     respuesta = cliente.get("/api/v1/yo/inicio")
     assert respuesta.status_code == 401
     assert respuesta.headers["content-type"].startswith("application/problem+json")
+
+
+def test_inicio_tecnico_devuelve_lotes_visitas_y_sincronizacion(cliente: TestClient) -> None:
+    mocks = _preparar_inicio(cliente)
+    mocks["servicio_notificaciones"].conteo.return_value.no_leidas = 1
+
+    mock_planif = mocks["servicio_planificacion"]
+    mock_planif.resumen_tecnico.return_value = {
+        "lotes_asignados": 3,
+        "actividades_pendientes": 2,
+        "proxima_actividad": None,
+    }
+
+    mock_sync = mocks["servicio_sincronizacion"]
+    mock_sync.resumen_sincronizacion.return_value = {
+        "ultima_sincronizacion": None,
+        "operaciones_por_decidir": 0,
+    }
+
+    token = _generar_token(RolCodigo.TECNICO, usua_id=7)
+    respuesta = cliente.get("/api/v1/yo/inicio", headers={"Authorization": f"Bearer {token}"})
+
+    assert respuesta.status_code == 200
+    datos = respuesta.json()
+
+    assert datos["rol"] == "TECNICO"
+    assert datos["notificaciones_no_leidas"] == 1
+    assert datos["tecnico"] == {
+        "lotes_asignados": 3,
+        "actividades_pendientes": 2,
+        "proxima_actividad": None,
+        "ultima_sincronizacion": None,
+        "operaciones_por_decidir": 0,
+    }
+    assert datos["agronomo"] is None
+    assert datos["productor"] is None
+
+    # El resumen técnico solo se pide para el rol técnico.
+    mock_planif.contar_pendientes.assert_not_called()
+    mocks["servicio_concepto"].ultimo_mtd_visibles.assert_not_called()
+
+
+def test_inicio_productor_devuelve_lotes_mtd_y_visita(cliente: TestClient) -> None:
+    mocks = _preparar_inicio(cliente)
+    mocks["servicio_notificaciones"].conteo.return_value.no_leidas = 0
+
+    mock_lotes = mocks["servicio_lotes"]
+    mock_lotes.contar_visibles.return_value = 5
+
+    mock_planif = mocks["servicio_planificacion"]
+    mock_planif.planificaciones_por_responder.return_value = 2
+
+    mock_concepto = mocks["servicio_concepto"]
+    mock_concepto.ultimo_mtd_visibles.return_value = 1.25
+
+    mock_consulta = mocks["servicio_consulta_registro"]
+    mock_consulta.ultima_visita.return_value = None
+
+    token = _generar_token(RolCodigo.PRODUCTOR, usua_id=4)
+    respuesta = cliente.get("/api/v1/yo/inicio", headers={"Authorization": f"Bearer {token}"})
+
+    assert respuesta.status_code == 200
+    datos = respuesta.json()
+
+    assert datos["rol"] == "PRODUCTOR"
+    assert datos["productor"] == {
+        "lotes": 5,
+        "planificaciones_por_responder": 2,
+        "ultimo_mtd": 1.25,
+        "ultima_visita": None,
+    }
+    assert datos["tecnico"] is None
+    assert datos["agronomo"] is None
+
+    mock_lotes.contar_sobre_umbral.assert_not_called()
 
 
 # --- 2. Contexto del usuario (Perfil y Predios) ---
