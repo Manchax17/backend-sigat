@@ -1287,9 +1287,12 @@ RETURNING ubic_id
                         """
 SELECT (SELECT count(*)::int FROM sigat.predio) AS predios,
        (SELECT count(*)::int FROM sigat.trampa) AS trampas,
-       EXISTS (SELECT 1 FROM sigat.programa_inspeccion WHERE prog_vigente_hasta IS NULL) AS programa_activo,
        EXISTS (SELECT 1 FROM sigat.programa_inspeccion
-                WHERE prog_vigente_hasta IS NULL
+                WHERE prog_vigente_desde <= CURRENT_DATE
+                  AND (prog_vigente_hasta IS NULL OR prog_vigente_hasta > CURRENT_DATE)) AS programa_activo,
+       EXISTS (SELECT 1 FROM sigat.programa_inspeccion
+                WHERE prog_vigente_desde <= CURRENT_DATE
+                  AND (prog_vigente_hasta IS NULL OR prog_vigente_hasta > CURRENT_DATE)
                   AND prog_umbral_exportacion_mtd IS NOT NULL) AS tiene_umbral
 """
                     )

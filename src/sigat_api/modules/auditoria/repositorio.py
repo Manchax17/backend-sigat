@@ -20,6 +20,7 @@ class RepositorioAuditoria:
         usua_id: int | None,
         despues_de: tuple[datetime, int] | None,
         limite: int,
+        excluir_tablas: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Entradas más recientes primero, paginadas por ``(bita_t_registro, bita_id)``."""
         filas = await self._con.execute(
@@ -32,6 +33,8 @@ SELECT b.bita_id, b.bita_t_registro, b.usua_id, u.usua_usuario AS usuario,
  WHERE (CAST(:desde AS timestamptz) IS NULL OR b.bita_t_registro >= CAST(:desde AS timestamptz))
    AND (CAST(:hasta AS timestamptz) IS NULL OR b.bita_t_registro <= CAST(:hasta AS timestamptz))
    AND (CAST(:tablas AS text[]) IS NULL OR b.bita_tabla = ANY(CAST(:tablas AS text[])))
+   AND (CAST(:excluir_tablas AS text[]) IS NULL
+        OR NOT (b.bita_tabla = ANY(CAST(:excluir_tablas AS text[]))))
    AND (CAST(:usua_id AS integer) IS NULL OR b.usua_id = CAST(:usua_id AS integer))
    AND (CAST(:cursor_t AS timestamptz) IS NULL
         OR (b.bita_t_registro, b.bita_id) < (CAST(:cursor_t AS timestamptz), CAST(:cursor_id AS bigint)))
@@ -43,6 +46,7 @@ SELECT b.bita_id, b.bita_t_registro, b.usua_id, u.usua_usuario AS usuario,
                 "desde": desde,
                 "hasta": hasta,
                 "tablas": tablas,
+                "excluir_tablas": excluir_tablas,
                 "usua_id": usua_id,
                 "cursor_t": despues_de[0] if despues_de else None,
                 "cursor_id": despues_de[1] if despues_de else None,

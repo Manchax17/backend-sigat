@@ -67,9 +67,11 @@ class ServicioAuditoria:
         cursor: str | None,
     ) -> Pagina[e.EntradaAuditoria]:
         """Solo ADMINISTRADOR. Ver el detalle de una fila con datos personales registra ACCESO."""
-        tablas = _tablas_para_categoria(categoria)
+        tablas, excluir_tablas = _filtro_tablas(categoria)
         clave = _decodificar_cursor(cursor)
-        filas = await self._repo.listar(desde, hasta, tablas, usua_id, clave, TAMANO_PAGINA + 1)
+        filas = await self._repo.listar(
+            desde, hasta, tablas, usua_id, clave, TAMANO_PAGINA + 1, excluir_tablas=excluir_tablas
+        )
 
         visibles = filas[:TAMANO_PAGINA]
         items = [_a_entrada(f, con_detalle=con_detalle) for f in visibles]
@@ -97,10 +99,12 @@ class ServicioAuditoria:
         return [_a_entrada(f, con_detalle=False) for f in filas]
 
 
-def _tablas_para_categoria(categoria: e.CategoriaAuditoria | None) -> list[str] | None:
-    if categoria is None or categoria == "Sistema":
-        return None
-    return [tabla for tabla, cat in CATEGORIAS.items() if cat == categoria]
+def _filtro_tablas(categoria: e.CategoriaAuditoria | None) -> tuple[list[str] | None, list[str] | None]:
+    if categoria is None:
+        return None, None
+    if categoria == "Sistema":
+        return None, list(CATEGORIAS.keys())
+    return [tabla for tabla, cat in CATEGORIAS.items() if cat == categoria], None
 
 
 def _sanitizar_detalle(valor: Any) -> Any:
@@ -156,8 +160,12 @@ def _decodificar_cursor(cursor: str | None) -> tuple[datetime, int] | None:
             or not isinstance(crudo[0], str)
             or not isinstance(crudo[1], int)
             or isinstance(crudo[1], bool)
+            or not (1 <= crudo[1] <= (2**63 - 1))
         ):
             raise ValueError("formato")
-        return datetime.fromisoformat(crudo[0]), crudo[1]
+        instante = datetime.fromisoformat(crudo[0])
+        if instante.tzinfo is None:
+            raise ValueError("zona horaria")
+        return instante, crudo[1]
     except (binascii.Error, ValueError, TypeError, UnicodeDecodeError) as exc:
         raise CursorInvalido("Pida de nuevo la primera página sin cursor.") from exc

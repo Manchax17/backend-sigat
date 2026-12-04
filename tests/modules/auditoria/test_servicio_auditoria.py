@@ -52,12 +52,14 @@ class RepoAuditoriaFalso:
         usua_id: int | None,
         despues_de: tuple[datetime, int] | None,
         limite: int,
+        excluir_tablas: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         self.llamadas_listar.append(
             {
                 "desde": desde,
                 "hasta": hasta,
                 "tablas": tablas,
+                "excluir_tablas": excluir_tablas,
                 "usua_id": usua_id,
                 "despues_de": despues_de,
                 "limite": limite,
@@ -105,7 +107,20 @@ async def test_listar_filtra_por_categoria_usando_tablas_de_la_categoria() -> No
 
     llamada = repo.llamadas_listar[0]
     assert set(llamada["tablas"]) == {"usuario", "persona", "usuario_predio"}
+    assert llamada["excluir_tablas"] is None
     assert llamada["usua_id"] == 7
+
+
+@pytest.mark.regla
+async def test_listar_filtra_categoria_sistema_excluyendo_tablas_conocidas() -> None:
+    repo = RepoAuditoriaFalso([])
+    await _svc(repo).listar(ADMIN, None, None, "Sistema", None, con_detalle=False, cursor=None)
+
+    llamada = repo.llamadas_listar[0]
+    assert llamada["tablas"] is None
+    assert llamada["excluir_tablas"] is not None
+    assert "usuario" in llamada["excluir_tablas"]
+    assert "trampa" in llamada["excluir_tablas"]
 
 
 @pytest.mark.regla
@@ -165,6 +180,19 @@ async def test_listar_paginacion_y_cursor_invalido() -> None:
         await _svc(repo).listar(ADMIN, None, None, None, None, con_detalle=False, cursor="no-valido!!")
     assert error.value.estado_http == 400
     assert error.value.codigo == "CURSOR_INVALIDO"
+
+    # Cursor con int fuera de rango bigint o fecha sin zona horaria -> 400 CURSOR_INVALIDO
+    import base64
+    import json
+
+    for malo in (
+        ["2026-12-01T14:30:00+00:00", 2**63],
+        ["2026-12-01T14:30:00+00:00", 0],
+        ["2026-12-01", 10],
+    ):
+        cursor_malo = base64.urlsafe_b64encode(json.dumps(malo).encode()).decode().rstrip("=")
+        with pytest.raises(CursorInvalido):
+            await _svc(repo).listar(ADMIN, None, None, None, None, con_detalle=False, cursor=cursor_malo)
 
 
 @pytest.mark.regla
