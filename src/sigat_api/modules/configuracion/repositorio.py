@@ -1277,3 +1277,30 @@ RETURNING ubic_id
             text("SELECT count(*)::int FROM sigat.fn_lotes_visibles(:u)"), {"u": usua_id}
         )
         return int(resultado or 0)
+
+    async def resumen_admin(self) -> dict[str, Any]:
+        """Totales y estado de configuración para ``GET /admin/resumen``."""
+        fila = (
+            (
+                await self._con.execute(
+                    text(
+                        """
+SELECT (SELECT count(*)::int FROM sigat.predio) AS predios,
+       (SELECT count(*)::int FROM sigat.trampa) AS trampas,
+       EXISTS (SELECT 1 FROM sigat.programa_inspeccion WHERE prog_vigente_hasta IS NULL) AS programa_activo,
+       EXISTS (SELECT 1 FROM sigat.programa_inspeccion
+                WHERE prog_vigente_hasta IS NULL
+                  AND prog_umbral_exportacion_mtd IS NOT NULL) AS tiene_umbral
+"""
+                    )
+                )
+            )
+            .mappings()
+            .one()
+        )
+        return {
+            "predios": int(fila["predios"] or 0),
+            "trampas": int(fila["trampas"] or 0),
+            "programa_activo": bool(fila["programa_activo"]),
+            "tiene_umbral": bool(fila["tiene_umbral"]),
+        }

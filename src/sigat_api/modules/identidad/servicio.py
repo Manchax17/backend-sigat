@@ -371,6 +371,10 @@ class ServicioUsuarios:
     async def roles(self) -> list[e.Rol]:
         return [e.Rol(**f) for f in await self._repo.roles()]
 
+    async def resumen_admin(self) -> tuple[int, int]:
+        """Devuelve ``(usuarios_activos, roles)`` para ``GET /admin/resumen``."""
+        return await self._repo.contar_activos_y_roles()
+
     async def listar(
         self, actor: Actor, rol: RolCodigo | None, activo: bool | None, cursor: str | None
     ) -> Pagina[e.UsuarioAdmin]:

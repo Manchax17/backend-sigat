@@ -561,3 +561,25 @@ SELECT :cc, :cen,
 
     async def asignaciones(self, usua_id: int) -> list[dict[str, Any]]:
         raise NoImplementado("Asignaciones de predio")
+
+    async def contar_activos_y_roles(self) -> tuple[int, int]:
+        """Totales para el panel de administración: usuarios activos (no eliminados) y roles."""
+        fila = (
+            (
+                await self._con.execute(
+                    text(
+                        """
+SELECT (SELECT count(*)::int
+          FROM sigat.usuario u
+          JOIN sigat.estado_registro e ON e.esta_id = u.esta_id
+         WHERE e.esta_descripcion = 'activo'
+           AND u.usua_eliminado_en IS NULL) AS usuarios_activos,
+       (SELECT count(*)::int FROM sigat.rol) AS roles
+"""
+                    )
+                )
+            )
+            .mappings()
+            .one()
+        )
+        return int(fila["usuarios_activos"] or 0), int(fila["roles"] or 0)

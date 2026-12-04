@@ -96,6 +96,10 @@ class ServicioPredios:
         mapa_dict = await self._repo.mapa_predio(pred_id, instante or datetime.now(UTC))
         return e.MapaPredio(**mapa_dict)
 
+    async def resumen_admin(self) -> dict[str, Any]:
+        """Totales de predios, trampas y estado del programa para ``GET /admin/resumen``."""
+        return await self._repo.resumen_admin()
+
 
 class ServicioLotes:
     def __init__(self, repo: RepositorioConfiguracion, cola: Cola | None = None) -> None:
